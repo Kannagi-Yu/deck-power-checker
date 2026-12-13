@@ -5,185 +5,262 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>デッキパワーチェッカー</title>
+    <link rel="stylesheet" href="./style.css">
 </head>
+
 <body>
 
-    <h1>デッキパワーチェッカー β版</h1>
-<p>遊戯王マスターデュエル デッキ評価ツール</p>
+    <header class="site-header">
+        <div class="header-title">
+            <h1>DECK POWER CHECKER</h1>
+            <span class="beta-label">β版</span>
+        </div>
 
-<p>
-    本サイトは非公式のファンメイドツールです。
-    KONAMIおよび公式サービスとは関係ありません。
-</p>
+        <p>遊戯王マスターデュエル デッキ評価ツール</p>
+        <p id="data-status">カードデータ読み込み中...</p>
+    </header>
 
-<p>
-    デッキパワーは独自の評価基準による参考指標です。
-    実際の勝率やデッキの強さを保証するものではありません。
-</p>
+    <nav class="mobile-tabs">
+        <button class="tab-button" data-tab="import" aria-pressed="false">
+            取り込み
+        </button>
+        <button class="tab-button active" data-tab="deck" aria-pressed="true">
+            デッキ編集
+        </button>
+        <button class="tab-button" data-tab="result" aria-pressed="false">
+            評価結果
+        </button>
+    </nav>
 
-<p>
-    現在はβ版のため、未登録のカードがあります。
-    評価基準や機能は今後変更される場合があります。
-</p>
+    <main class="workspace" data-mobile-page="deck">
 
-    <p id="data-status">カードデータ読み込み中...</p>
+        <!-- 左カラム：取り込み・カード検索 -->
 
-    <hr>
+        <aside class="panel import-panel" id="tab-import">
 
+          <details class="panel-section import-collapse">
 
+    <summary>デッキ取り込み</summary>
 
+                <h3>PDFから取り込む</h3>
 
+                <p class="description">
+                    遊戯王ニューロンの公式カードデータベースから
+                    出力したデッキレシピPDFを選択してください。
+                </p>
 
-<h2>PDFからデッキを取り込む</h2>
+                <input type="file"
+                       id="pdf-file"
+                       accept=".pdf,application/pdf">
 
-<p>
-    遊戯王ニューロンの公式カードデータベースから
-    出力したデッキレシピPDFを選択してください。
-</p>
+                <button id="pdf-import-button">
+                    PDFを読み込む
+                </button>
 
-<input type="file"
-       id="pdf-file"
-       accept=".pdf,application/pdf">
+                <p id="pdf-result"></p>
 
-<p>
-    <button id="pdf-import-button">
-        PDFを読み込む
-    </button>
-</p>
+                <hr>
 
-<p id="pdf-result"></p>
+                <h3>テキストから取り込む</h3>
 
-<hr>
+                <p class="description">
+                    「カード名,枚数」の形式で1行ずつ入力してください。
+                </p>
 
+                <textarea id="deck-import"
+                          rows="8"
+                          placeholder="灰流うらら,3"></textarea>
 
-<p>
-    デッキレシピを「カード名,枚数」の形式で
-    1行ずつ入力してください。
-</p>
+                <p class="description">
+                    AIを利用してデッキレシピ画像を
+                    テキスト化したものも取り込めます。
+                    読み取り結果は必ずご確認ください。
+                </p>
 
-<p>
-    AIを利用してデッキレシピ画像を
-    テキスト化したものも取り込めます。
-    AIを利用した場合は、読み取り結果をご確認ください。
-</p>
+                <button id="import-button">
+                    デッキに反映
+                </button>
 
-<textarea id="deck-import"
-          rows="10"
-          cols="50"
-          placeholder="灰流うらら,3"></textarea>
+          <p id="import-result"></p>
 
-<p>
-    <button id="import-button">デッキに反映</button>
-</p>
+</details>
 
-<p id="import-result"></p>
+<section class="panel-section">
 
-<hr>
+    <h2>カード検索</h2>
 
-<h2>カード検索</h2>
+                <input type="text"
+                       id="card-search"
+                       placeholder="カード名を入力してください"
+                       autocomplete="off">
 
-    <input type="text" id="card-search"
-           placeholder="カード名を入力してください"
-           autocomplete="off">
+                <p id="search-count"></p>
 
-    <p id="search-count"></p>
+                <div id="search-results"
+                     class="scroll-list"></div>
 
-    <div id="search-results"></div>
+            </section>
 
-    <hr>
+        </aside>
 
-    <h2>デッキ編集</h2>
+        <!-- 中央カラム：デッキ編集 -->
 
-<button id="reset-deck-button">
-    デッキをリセット
-</button>
+        <section class="panel deck-panel" id="tab-deck" data-deck-view="main">
 
-    <h3>メインデッキ</h3>
-<p id="main-count">0 / 60 枚</p>
-<div id="main-deck"></div>
+            <div class="section-heading">
 
-<h3>EXデッキ</h3>
-<p id="extra-count">0 / 15 枚</p>
-<div id="extra-deck"></div>
+                <h2>デッキ編集</h2>
 
-    <hr>
+                <button id="reset-deck-button">
+                    リセット
+                </button>
 
- 
-<h2>評価結果</h2>
+            </div>
 
-<button id="calculate-button">
-    デッキパワーを計算
-</button>
+            <div class="deck-name-field">
 
-<p id="power-result">デッキパワー：未計算</p>
-<p id="rank-result">ランク：未判定</p>
+                <label for="deck-name">
+                    デッキ名（任意）
+                </label>
 
+                <input type="text"
+                       id="deck-name"
+                       placeholder="デッキ名を入力"
+                       maxlength="40">
 
-<div id="export-buttons">
+            </div>
 
-    <button id="copy-result-button" disabled>
-        評価結果をコピー
-    </button>
+            <div class="mobile-deck-tabs" aria-label="デッキ区分">
+                <button type="button" data-deck-view="main" aria-pressed="true">メイン <span id="mobile-main-count">0/60</span></button>
+                <button type="button" data-deck-view="extra" aria-pressed="false">EX <span id="mobile-extra-count">0/15</span></button>
+            </div>
+            <section class="deck-section" id="main-deck-section">
 
-    <button id="copy-recipe-button" disabled>
-        デッキレシピをコピー
-    </button>
+                <div class="section-heading">
+                    <h3>メインデッキ</h3>
+                    <p id="main-count">0 / 60 枚</p>
+                </div>
 
-    <button id="copy-all-button" disabled>
-        評価結果とレシピをコピー
-    </button>
+                <div id="main-deck"
+                     class="scroll-list"></div>
 
-    <p>
-        <label for="deck-name">
-            デッキ名（任意）：
-        </label>
+            </section>
 
-        <input type="text"
-            id="deck-name"
-            placeholder="デッキ名を入力"
-            maxlength="40">
-    </p>
+            <section class="deck-section" id="extra-deck-section">
 
-    <button id="download-image-button" disabled>
-        評価結果をPNG画像で保存
-    </button>
+                <div class="section-heading">
+                    <h3>EXデッキ</h3>
+                    <p id="extra-count">0 / 15 枚</p>
+                </div>
 
-    <p id="export-status"></p>
+                <div id="extra-deck"
+                     class="scroll-list"></div>
+
+            </section>
+
+        </section>
+
+        <!-- 右カラム：評価結果 -->
+
+        <aside class="panel result-panel" id="tab-result">
+
+            <h2>評価結果</h2>
+
+    
+<div class="power-display">
+
+    <p class="power-label">DECK POWER</p>
+
+    <p id="power-result">未計算</p>
+
+    <div id="rank-display" hidden>
+
+        <div id="rank-letter"></div>
+
+        <p id="rank-result"></p>
+
+    </div>
 
 </div>
 
 
+            <button id="calculate-button">
+                デッキパワーを計算
+            </button>
 
-<div id="power-details" hidden>
+            <div id="power-details" hidden>
 
-    <h3>評価点の内訳</h3>
+                <section class="result-section">
 
-    <p id="main-power-result"></p>
-    <p id="extra-power-result"></p>
-    <p id="handtrap-power-result"></p>
-    <p id="theme-power-result"></p>
+                    <h3>評価点の内訳</h3>
 
-    <hr>
+                    <p id="main-power-result"></p>
+                    <p id="extra-power-result"></p>
+                    <p id="handtrap-power-result"></p>
+                    <p id="theme-power-result"></p>
 
-    <p id="total-power-result"></p>
+                    <hr>
 
-    <h3>デッキ構成</h3>
+                    <p id="total-power-result"></p>
 
-    <p id="result-main-count"></p>
-    <p id="result-extra-count"></p>
-    <p id="result-handtrap-count"></p>
+                </section>
 
-</div>
+                <section class="result-section">
 
+                    <h3>デッキ構成</h3>
 
+                    <p id="result-main-count"></p>
+                    <p id="result-extra-count"></p>
+                    <p id="result-handtrap-count"></p>
 
-<script type="module">
-    import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.mjs";
+                </section>
 
-    window.pdfjsLib = pdfjsLib;
-</script>
+            </div>
 
-<script src="./script.js"></script>
+            <div id="export-buttons">
+
+                <button id="copy-recipe-button" disabled>
+                    デッキレシピをコピー
+                </button>
+
+                <button id="download-image-button" disabled>
+                    評価結果をPNG画像で保存
+                </button>
+
+                <p id="export-status"></p>
+
+            </div>
+
+        </aside>
+
+    </main>
+
+    <footer class="site-footer">
+
+        <p>
+            本サイトは非公式のファンメイドツールです。
+            KONAMIおよび公式サービスとは関係ありません。
+        </p>
+
+        <p>
+            デッキパワーは独自の評価基準による参考指標です。
+            実際の勝率やデッキの強さを保証するものではありません。
+        </p>
+
+        <p>
+            現在はβ版のため、未登録のカードがあります。
+            評価基準や機能は今後変更される場合があります。
+        </p>
+
+    </footer>
+
+    <script type="module">
+        import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.mjs";
+
+        window.pdfjsLib = pdfjsLib;
+    </script>
+
+    <script src="./script.js"></script>
 
 </body>
 </html>

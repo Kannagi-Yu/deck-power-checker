@@ -66,6 +66,39 @@ function normalizeSearch(text) {
         )
         .trim();
 }
+// カード枠の配色（画面・PNG共通）
+function getCardPalette(card) {
+    const type = (card.type || "").normalize("NFKC");
+    const colors = {
+        "通常": ["#C9A45F", "#231C10"],
+        "効果": ["#B77B42", "#21160D"],
+        "儀式": ["#547CB0", "#101A29"],
+        "融合": ["#8863A5", "#FFFFFF"],
+        "シンクロ": ["#DFE4EA", "#26374D"],
+        "エクシーズ": ["#25272D", "#FFFFFF"],
+        "リンク": ["#305A9C", "#FFFFFF"],
+        "魔法": ["#328F83", "#101F1D"],
+        "罠": ["#AA5083", "#FFFFFF"]
+    };
+    if (card.unknown) return null;
+    const pendulum = type.includes("ペンデュラム");
+    const kind = ["融合", "シンクロ", "エクシーズ", "リンク", "儀式", "通常", "効果", "魔法", "罠"].find(k => type.includes(k)) || (pendulum ? "効果" : "");
+    if (!colors[kind]) return null;
+    const [top, text] = colors[kind];
+    return { top, bottom: pendulum ? colors["魔法"][0] : top, text: pendulum ? "#FFFFFF" : text, pendulum };
+}
+
+function applyCardPalette(element, card) {
+    const palette = getCardPalette(card);
+    if (!palette) return;
+    element.classList.add("card-frame-colored");
+    if (palette.pendulum) element.classList.add("card-frame-pendulum");
+    element.style.setProperty("--card-frame-background", palette.pendulum
+        ? `linear-gradient(to bottom, ${palette.top} 30%, ${palette.bottom} 70%)`
+        : palette.top);
+    element.style.setProperty("--card-frame-text", palette.text);
+}
+
 // カード検索
 function searchCards() {
    const keyword = normalizeSearch(
@@ -91,6 +124,7 @@ function searchCards() {
 
     matchedCards.forEach(card => {
         const item = document.createElement("p");
+        applyCardPalette(item, card);
 
         const button = document.createElement("button");
         button.textContent = "追加";
@@ -107,12 +141,14 @@ button.disabled =
     !banlistLoaded || currentQuantity >= cardLimit;
 
 item.append(
-    `${card.name} ｜ ${card.type} `
+    `${card.name} `
 );
+
 
 if (limitLabel) {
     const label = document.createElement("span");
 
+    label.className = "card-limit-label";
     label.textContent = `【${limitLabel}】 `;
     label.style.color = cardLimit === 0
         ? "red"
@@ -223,13 +259,13 @@ function renderDeck(deck, containerId) {
     deck.forEach(card => {
 
         const item = document.createElement("div");
-        item.style.marginBottom = "8px";
-
+        applyCardPalette(item, card);
+        
         // カード名と枚数
         const name = document.createElement("span");
 
-        name.textContent =
-            `${card.name} × ${card.quantity} `;
+    name.textContent = card.name;
+name.className = "deck-card-name";
 
         if (card.unknown) {
             name.style.color = "red";
@@ -258,7 +294,19 @@ function renderDeck(deck, containerId) {
             addCard(card);
         });
 
-        item.append(name, minus, " ", plus);
+      const cardRow = document.createElement("div");
+cardRow.className = "deck-card-row";
+
+const controls = document.createElement("div");
+controls.className = "deck-card-controls";
+
+const quantity = document.createElement("span");
+quantity.className = "deck-card-quantity";
+quantity.textContent = card.quantity;
+
+controls.append(minus, quantity, plus);
+cardRow.append(name, controls);
+item.appendChild(cardRow);
 
         // カード名の修正ボタン
         if (card.unknown) {
@@ -314,6 +362,7 @@ function renderDeck(deck, containerId) {
 
             const message = document.createElement("div");
 
+            message.className = "card-error-message";
             message.textContent = error;
             message.style.color = "red";
             message.style.fontSize = "13px";
@@ -336,6 +385,9 @@ function renderDecks() {
 
     const mainCount = getDeckCount(mainDeck);
     const extraCount = getDeckCount(extraDeck);
+
+    document.getElementById("mobile-main-count").textContent = `${mainCount}/60`;
+    document.getElementById("mobile-extra-count").textContent = `${extraCount}/15`;
 
     const mainLabel =
         document.getElementById("main-count");
@@ -403,27 +455,32 @@ function renderDecks() {
 
     } else {
 
-        powerResult.textContent =
-            "デッキパワー：未計算";
+    powerResult.textContent = "未計算";
 
         powerResult.style.color = "";
     }
 
     // ランク表示をリセット
+
+document.getElementById("rank-display")
+    .hidden = true;
+
+document.getElementById("rank-letter")
+    .textContent = "";
+
+document.getElementById("rank-letter")
+    .removeAttribute("data-rank");
+
 document.getElementById("rank-result")
-    .textContent = "ランク：未判定";
+    .textContent = "";
+
+powerResult.classList.remove("calculated");
+
 
 
 // 評価結果の詳細を非表示にする
 document.getElementById("power-details")
     .hidden = true;
-
-// 評価結果のコピーを無効化
-document.getElementById("copy-result-button")
-    .disabled = true;
-
-document.getElementById("copy-all-button")
-    .disabled = true;
 
 // PNG画像保存ボタンを無効化
 document.getElementById("download-image-button")
@@ -571,52 +628,97 @@ function calculateDeckPower() {
         F: "低パワーデッキ"
     };
 
-    // 総合評価点の表示
-    const powerResult =
-        document.getElementById("power-result");
+  
+// 総合評価点の表示
+const powerResult =
+    document.getElementById("power-result");
 
-    powerResult.textContent =
-        `デッキパワー：${power.toFixed(2)} pt`;
+powerResult.replaceChildren();
 
-    powerResult.style.color = "";
+const scoreNumber = document.createElement("span");
+scoreNumber.className = "score-number";
+scoreNumber.textContent = power.toFixed(2);
 
-    // ランクの表示
-    document.getElementById("rank-result")
-        .textContent =
-        `ランク：${rank}（${rankNames[rank]}）`;
+const scoreUnit = document.createElement("span");
+scoreUnit.className = "score-unit";
+scoreUnit.textContent = " pt";
 
-    // メインデッキ評価点
-    document.getElementById("main-power-result")
-        .textContent =
-        `メインデッキ評価点：${mainPower.toFixed(2)} pt` +
-        (extraCount === 0 ? "（100％）" : "（35％）");
+powerResult.append(scoreNumber, scoreUnit);
 
-    // EXデッキ評価点
-    document.getElementById("extra-power-result")
-        .textContent =
-        `EXデッキ評価点：${extraPower.toFixed(2)} pt` +
-        (extraCount === 0 ? "（採用なし）" : "（65％）");
+powerResult.style.color = "";
+powerResult.classList.add("calculated");
 
-    // 手札誘発補正
-    const handTrapResult =
-        document.getElementById("handtrap-power-result");
+// ランクの表示
+const rankLetter =
+    document.getElementById("rank-letter");
 
-    handTrapResult.textContent =
-        `手札誘発補正：${handTrapBonus >= 0 ? "+" : ""}` +
-        `${handTrapBonus.toFixed(2)} pt`;
+rankLetter.textContent = rank;
+rankLetter.dataset.rank = rank;
 
-    handTrapResult.style.color =
-        handTrapBonus < 0 ? "red" : "";
+document.getElementById("rank-result")
+    .textContent = rankNames[rank];
 
-    // テーマTier補正
-    document.getElementById("theme-power-result")
-        .textContent =
-        `テーマTier補正：+${themeBonus.toFixed(2)} pt`;
+document.getElementById("rank-display")
+    .hidden = false;
 
-    // 総合評価点
-    document.getElementById("total-power-result")
-        .textContent =
-        `総合評価点：${power.toFixed(2)} pt`;
+
+
+// 評価点の内訳を表示する共通処理
+function setDetail(id, label, value) {
+
+    const element = document.getElementById(id);
+
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "detail-label";
+    labelSpan.textContent = label + "：";
+
+    const valueSpan = document.createElement("span");
+    valueSpan.className = "detail-value";
+    valueSpan.textContent = value;
+
+    element.replaceChildren(labelSpan, valueSpan);
+}
+
+// メインデッキ評価点
+setDetail(
+    "main-power-result",
+    "メインデッキ評価点",
+    `${mainPower.toFixed(2)} pt` +
+    (extraCount === 0 ? "（100％）" : "（35％）")
+);
+
+// EXデッキ評価点
+setDetail(
+    "extra-power-result",
+    "EXデッキ評価点",
+    `${extraPower.toFixed(2)} pt` +
+    (extraCount === 0 ? "（採用なし）" : "（65％）")
+);
+
+// 手札誘発補正
+setDetail(
+    "handtrap-power-result",
+    "手札誘発補正",
+    `${handTrapBonus >= 0 ? "+" : ""}${handTrapBonus.toFixed(2)} pt`
+);
+
+document.getElementById("handtrap-power-result")
+    .style.color = handTrapBonus < 0 ? "red" : "";
+
+// テーマTier補正
+setDetail(
+    "theme-power-result",
+    "テーマTier補正",
+    `+${themeBonus.toFixed(2)} pt`
+);
+
+// 総合評価点
+setDetail(
+    "total-power-result",
+    "総合評価点",
+    `${power.toFixed(2)} pt`
+);
+
 
     // デッキ構成
     document.getElementById("result-main-count")
@@ -632,19 +734,12 @@ function calculateDeckPower() {
 
     document.getElementById("result-handtrap-count")
         .textContent =
-        `手札誘発：${handTrapCount}枚` +
+        `汎用手札誘発：${handTrapCount}枚` +
         `（${handTrapRatio.toFixed(1)}％）`;
 
  // 評価結果の詳細を表示
 document.getElementById("power-details")
     .hidden = false;
-
-// コピーボタンを有効化
-document.getElementById("copy-result-button")
-    .disabled = false;
-
-document.getElementById("copy-all-button")
-    .disabled = false;
 
 // PNG画像保存ボタンを有効化
 document.getElementById("download-image-button")
@@ -1452,64 +1547,13 @@ function createRecipeText() {
 }
 
 
-// 評価結果をテキスト化
-function createResultText() {
-
-    const ids = [
-        "power-result",
-        "rank-result",
-        "result-main-count",
-        "result-extra-count",
-        "result-handtrap-count"
-    ];
-
-    const lines = ids.map(id =>
-        document.getElementById(id).textContent
-    );
-
-    return [
-        "【デッキパワー評価結果】",
-        lines[0],
-        lines[1],
-        "",
-        lines[2],
-        lines[3],
-        lines[4]
-    ].join("\n");
-}
-
-
-// テキストをクリップボードにコピー
-async function copyExportText(mode) {
+// デッキレシピをクリップボードにコピー
+async function copyExportText() {
 
     const status =
         document.getElementById("export-status");
 
-    const calculated =
-        !document.getElementById("power-details").hidden;
-
-    if (mode !== "recipe" && !calculated) {
-        alert("先にデッキパワーを計算してください");
-        return;
-    }
-
-    let text;
-
-    if (mode === "result") {
-
-        text = createResultText();
-
-    } else if (mode === "recipe") {
-
-        text = createRecipeText();
-
-    } else {
-
-        text =
-            createResultText() +
-            "\n\n" +
-            createRecipeText();
-    }
+    const text = createRecipeText();
 
     try {
 
@@ -1532,26 +1576,9 @@ async function copyExportText(mode) {
 }
 
 
-// 評価結果のコピーボタン
-document.getElementById("copy-result-button")
-    .addEventListener("click", () => {
-        copyExportText("result");
-    });
-
-
 // デッキレシピのコピーボタン
-document.getElementById("copy-recipe-button")
-    .addEventListener("click", () => {
-        copyExportText("recipe");
-    });
-
-
-// 評価結果とレシピのコピーボタン
-document.getElementById("copy-all-button")
-    .addEventListener("click", () => {
-        copyExportText("all");
-    });
-
+ document.getElementById("copy-recipe-button")
+    .addEventListener("click", copyExportText);
 
 
 // 評価結果をPNG画像で出力
@@ -1576,24 +1603,24 @@ async function downloadResultImage() {
             return document.getElementById(id).textContent;
         }
 
-        const power = getResultText("power-result")
-            .replace("デッキパワー：", "");
+    const power = getResultText("power-result");
 
-        const rank = getResultText("rank-result")
-            .replace("ランク：", "");
+const rankLetter = getResultText("rank-letter");
 
-        const rankLetter = rank.charAt(0);
+const rank =
+    `${rankLetter}（${getResultText("rank-result")}）`;
 
         // ランクごとの色
-        const rankColors = {
-            S: "#C9A449",
-            A: "#B95050",
-            B: "#426D9E",
-            C: "#40866B",
-            D: "#64748B",
-            E: "#80649C",
-            F: "#666666"
-        };
+  const rankColors = {
+    S: "#C9A449",
+    A: "#B95050",
+    B: "#426D9E",
+    C: "#40866B",
+    D: "#319BBA",
+    E: "#B66DAD",
+    F: "#D99045"
+};
+      
 
         // 画像の基本設定
         const width = 1200;
@@ -1644,6 +1671,12 @@ async function downloadResultImage() {
             ctx.textAlign = align;
             ctx.textBaseline = "middle";
 
+            if (ctx.cardTextOutline) {
+                ctx.strokeStyle = "#182333";
+                ctx.lineWidth = 3;
+                ctx.lineJoin = "round";
+                ctx.strokeText(text, x, y);
+            }
             ctx.fillText(text, x, y);
         }
 
@@ -1675,6 +1708,12 @@ async function downloadResultImage() {
             ctx.textAlign = "left";
             ctx.textBaseline = "middle";
 
+            if (ctx.cardTextOutline) {
+                ctx.strokeStyle = "#182333";
+                ctx.lineWidth = 3;
+                ctx.lineJoin = "round";
+                ctx.strokeText(text, x, y, maxWidth);
+            }
             ctx.fillText(text, x, y, maxWidth);
         }
 
@@ -1851,9 +1890,16 @@ async function downloadResultImage() {
                     index * rowHeight;
 
                 // 1行ごとに背景色を変更
-                ctx.fillStyle = index % 2 === 0
-                    ? "#233248"
-                    : "#1D2A3C";
+                const palette = getCardPalette(card);
+                const textColor = palette?.text || "#FFFFFF";
+                if (palette?.pendulum) {
+                    const gradient = ctx.createLinearGradient(x, y, x, y + rowHeight);
+                    gradient.addColorStop(0.3, palette.top);
+                    gradient.addColorStop(0.7, palette.bottom);
+                    ctx.fillStyle = gradient;
+                } else {
+                    ctx.fillStyle = palette?.top || (index % 2 === 0 ? "#233248" : "#1D2A3C");
+                }
 
                 ctx.fillRect(
                     x, y,
@@ -1861,12 +1907,13 @@ async function downloadResultImage() {
                 );
 
                 // カード名
+                ctx.cardTextOutline = Boolean(palette?.pendulum);
                 drawFitText(
                     card.name,
                     x + 12,
                     y + rowHeight / 2,
                     columnWidth - 76,
-                    22, "#FFFFFF"
+                    22, textColor
                 );
 
                 // 採用枚数
@@ -1874,20 +1921,21 @@ async function downloadResultImage() {
                     `×${card.quantity}`,
                     x + columnWidth - 12,
                     y + rowHeight / 2,
-                    22, "#B5D4FF",
+                    22, textColor,
                     true, "right"
                 );
+                ctx.cardTextOutline = false;
             });
         }
 
         // メインデッキ
         drawDeckList(
-            mainDeck, padding, "MAIN DECK"
+            mainDeck, padding, "メインデッキ"
         );
 
         // EXデッキ
         drawDeckList(
-            extraDeck, rightX, "EXTRA DECK"
+            extraDeck, rightX, "EXデッキ"
         );
 
         // フッター
@@ -1953,3 +2001,42 @@ async function downloadResultImage() {
 // PNG画像保存ボタンの処理
 document.getElementById("download-image-button")
     .addEventListener("click", downloadResultImage);
+
+
+// スマートフォン用タブ（既存のDOMを維持）
+(() => {
+    const workspace = document.querySelector(".workspace");
+    const panel = document.getElementById("tab-deck");
+    const details = document.querySelector(".import-collapse");
+    const media = window.matchMedia("(max-width: 1000px)");
+    const pages = document.querySelectorAll(".mobile-tabs [data-tab]");
+    const decks = document.querySelectorAll(".mobile-deck-tabs button");
+    let desktopOpen = details.open;
+    function syncLayout() {
+        if (media.matches) {
+            details.open = true;
+        } else {
+            details.open = desktopOpen;
+        }
+    }
+    details.addEventListener("toggle", () => {
+        if (!media.matches) desktopOpen = details.open;
+    });
+    pages.forEach(button => button.addEventListener("click", () => {
+        workspace.dataset.mobilePage = button.dataset.tab;
+        pages.forEach(b => {
+            b.classList.toggle("active", b === button);
+            b.setAttribute("aria-pressed", String(b === button));
+        });
+        if (media.matches) window.scrollTo(0, 0);
+    }));
+    decks.forEach(button => button.addEventListener("click", () => {
+        panel.dataset.deckView = button.dataset.deckView;
+        decks.forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+    }));
+    details.querySelector("summary").addEventListener("click", event => {
+        if (media.matches) event.preventDefault();
+    });
+    media.addEventListener("change", syncLayout);
+    syncLayout();
+})();
