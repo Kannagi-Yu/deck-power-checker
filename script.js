@@ -7,6 +7,86 @@ let themeTierLoaded = false;
 let banlist = new Map();
 let banlistLoaded = false;
 
+// カード種類の並び順（同じ種類は元の順序を維持）
+function cardSortOrder(card) {
+    if (card.unknown) return 99;
+    const type = (card.type || "").normalize("NFKC");
+    if (type.includes("魔法")) return 6;
+    if (type.includes("罠")) return 7;
+    const p = type.includes("ペンデュラム");
+    if (type.includes("融合")) return p ? 9 : 8;
+    if (type.includes("シンクロ")) return p ? 11 : 10;
+    if (type.includes("エクシーズ")) return p ? 13 : 12;
+    if (type.includes("リンク")) return 14;
+    if (type.includes("儀式")) return p ? 5 : 2;
+    if (type.includes("通常")) return p ? 3 : 0;
+    if (type.includes("効果") || p) return p ? 4 : 1;
+    return 99;
+}
+function compareCardTypes(a, b) {
+    return cardSortOrder(a) - cardSortOrder(b);
+}
+
+// 同じタブ内で編集中のデッキを保存
+const deckStorageKey = "deck-power-checker-draft-v1";
+let draftReady = false;
+function saveDeckDraft() {
+    if (!draftReady) return;
+    try {
+        const name = document.getElementById("deck-name").value;
+        if (!mainDeck.length && !extraDeck.length && !name) {
+            sessionStorage.removeItem(deckStorageKey);
+            return;
+        }
+        const pack = deck => deck.map(card => ({
+            name: card.name, quantity: card.quantity,
+            invalidQuantity: Boolean(card.invalidQuantity)
+        }));
+        sessionStorage.setItem(deckStorageKey, JSON.stringify({
+            main: pack(mainDeck), extra: pack(extraDeck), name,
+            evaluated: !document.getElementById("power-details").hidden,
+            page: document.querySelector(".workspace").dataset.mobilePage,
+            view: document.getElementById("tab-deck").dataset.deckView
+        }));
+    } catch (error) { console.warn("デッキの一時保存に失敗", error); }
+}
+async function initializeDeckApp() {
+    await Promise.all([loadCardData(), loadThemeTier(), loadBanlist()]);
+    let saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(deckStorageKey)); }
+    catch (error) { console.warn("一時保存の読み込みに失敗", error); }
+    if (saved && cardDatabase.length && banlistLoaded) {
+        const main = [], extra = [];
+        const lookup = new Map(cardDatabase.map(card => [normalizeSearch(card.name), card]));
+        function restore(rows, fallback) {
+            if (!Array.isArray(rows)) return;
+            for (const row of rows) {
+                if (!row || typeof row.name !== "string" || !Number.isSafeInteger(row.quantity) || row.quantity < 1) continue;
+                const known = lookup.get(normalizeSearch(row.name));
+                const target = known ? (isExtraDeckCard(known) ? extra : main) : fallback;
+                const card = known || {name: row.name, type: "", score: null, handTrap: false, theme: "", unknown: true};
+                const existing = target.find(item => item.name === card.name);
+                if (existing) {
+                    existing.quantity += row.quantity;
+                    existing.invalidQuantity ||= Boolean(row.invalidQuantity);
+                } else target.push({...card, quantity: row.quantity, invalidQuantity: Boolean(row.invalidQuantity)});
+            }
+        }
+        restore(saved.main, main);
+        restore(saved.extra, extra);
+        mainDeck = main;
+        extraDeck = extra;
+        document.getElementById("deck-name").value = typeof saved.name === "string" ? saved.name : "";
+        renderDecks();
+        searchCards();
+        if (saved.evaluated && themeTierLoaded && !document.getElementById("calculate-button").disabled && [...mainDeck, ...extraDeck].every(card => Number.isFinite(card.score))) calculateDeckPower();
+        document.querySelectorAll(".mobile-tabs [data-tab]").forEach(button => { if (button.dataset.tab === saved.page) button.click(); });
+        document.querySelectorAll(".mobile-deck-tabs button").forEach(button => { if (button.dataset.deckView === saved.view) button.click(); });
+    }
+    draftReady = Boolean(cardDatabase.length && banlistLoaded);
+    if (draftReady) saveDeckDraft();
+}
+
 // CSVの読み込み
 async function loadCardData() {
     const status = document.getElementById("data-status");
@@ -82,7 +162,7 @@ function getCardPalette(card) {
     };
     if (card.unknown) return null;
     const pendulum = type.includes("ペンデュラム");
-    const kind = ["融合", "シンクロ", "エクシーズ", "リンク", "儀式", "通常", "効果", "魔法", "罠"].find(k => type.includes(k)) || (pendulum ? "効果" : "");
+    const kind = ["魔法", "罠", "融合", "シンクロ", "エクシーズ", "リンク", "儀式", "通常", "効果"].find(k => type.includes(k)) || (pendulum ? "効果" : "");
     if (!colors[kind]) return null;
     const [top, text] = colors[kind];
     return { top, bottom: pendulum ? colors["魔法"][0] : top, text: pendulum ? "#FFFFFF" : text, pendulum };
@@ -117,7 +197,7 @@ function searchCards() {
 
     const matchedCards = cardDatabase.filter(card =>
     normalizeSearch(card.name).includes(keyword)
-);
+).sort(compareCardTypes);
 
     count.textContent =
         `${matchedCards.length}件見つかりました`;
@@ -172,6 +252,7 @@ function isExtraDeckCard(card) {
         "リンク"
     ];
 
+    if (card.type.includes("魔法") || card.type.includes("罠")) return false;
     return extraTypes.some(type =>
         card.type.includes(type)
     );
@@ -379,6 +460,8 @@ item.appendChild(cardRow);
 
 // デッキ全体の表示更新
 function renderDecks() {
+    mainDeck.sort(compareCardTypes);
+    extraDeck.sort(compareCardTypes);
 
     renderDeck(mainDeck, "main-deck");
     renderDeck(extraDeck, "extra-deck");
@@ -498,6 +581,7 @@ document.getElementById("export-status")
     // 古い取り込みメッセージを消す
     document.getElementById("import-result")
         .textContent = "";
+    saveDeckDraft();
 }
 
 
@@ -507,7 +591,6 @@ document.getElementById("card-search")
     .addEventListener("input", searchCards);
 
 // 起動時の処理
-loadCardData();
 renderDecks();
 
 
@@ -744,6 +827,7 @@ document.getElementById("power-details")
 // PNG画像保存ボタンを有効化
 document.getElementById("download-image-button")
     .disabled = false;
+    saveDeckDraft();
 }
 
 
@@ -795,7 +879,6 @@ async function loadThemeTier() {
     }
 }
 
-loadThemeTier();
 
 
 // テーマTierによる補正点の計算
@@ -935,7 +1018,6 @@ function getCardQuantity(cardName) {
         .reduce((sum, card) => sum + card.quantity, 0);
 }
 
-loadBanlist();
 
 
 
@@ -1973,6 +2055,7 @@ const rank =
 
         document.body.appendChild(link);
 
+        saveDeckDraft();
         link.click();
         link.remove();
 
@@ -2040,3 +2123,12 @@ document.getElementById("download-image-button")
     media.addEventListener("change", syncLayout);
     syncLayout();
 })();
+
+// 保存・復元の初期化
+document.getElementById("deck-name").addEventListener("input", saveDeckDraft);
+window.addEventListener("pagehide", saveDeckDraft);
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveDeckDraft();
+});
+document.querySelectorAll(".mobile-tabs button, .mobile-deck-tabs button").forEach(button => button.addEventListener("click", saveDeckDraft));
+initializeDeckApp();
