@@ -1,0 +1,189 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>デッキパワーチェッカー</title>
+</head>
+<body>
+
+    <h1>デッキパワーチェッカー β版</h1>
+<p>遊戯王マスターデュエル デッキ評価ツール</p>
+
+<p>
+    本サイトは非公式のファンメイドツールです。
+    KONAMIおよび公式サービスとは関係ありません。
+</p>
+
+<p>
+    デッキパワーは独自の評価基準による参考指標です。
+    実際の勝率やデッキの強さを保証するものではありません。
+</p>
+
+<p>
+    現在はβ版のため、未登録のカードがあります。
+    評価基準や機能は今後変更される場合があります。
+</p>
+
+    <p id="data-status">カードデータ読み込み中...</p>
+
+    <hr>
+
+
+
+
+
+<h2>PDFからデッキを取り込む</h2>
+
+<p>
+    遊戯王ニューロンの公式カードデータベースから
+    出力したデッキレシピPDFを選択してください。
+</p>
+
+<input type="file"
+       id="pdf-file"
+       accept=".pdf,application/pdf">
+
+<p>
+    <button id="pdf-import-button">
+        PDFを読み込む
+    </button>
+</p>
+
+<p id="pdf-result"></p>
+
+<hr>
+
+
+<p>
+    デッキレシピを「カード名,枚数」の形式で
+    1行ずつ入力してください。
+</p>
+
+<p>
+    AIを利用してデッキレシピ画像を
+    テキスト化したものも取り込めます。
+    AIを利用した場合は、読み取り結果をご確認ください。
+</p>
+
+<textarea id="deck-import"
+          rows="10"
+          cols="50"
+          placeholder="灰流うらら,3"></textarea>
+
+<p>
+    <button id="import-button">デッキに反映</button>
+</p>
+
+<p id="import-result"></p>
+
+<hr>
+
+<h2>カード検索</h2>
+
+    <input type="text" id="card-search"
+           placeholder="カード名を入力してください"
+           autocomplete="off">
+
+    <p id="search-count"></p>
+
+    <div id="search-results"></div>
+
+    <hr>
+
+    <h2>デッキ編集</h2>
+
+<button id="reset-deck-button">
+    デッキをリセット
+</button>
+
+    <h3>メインデッキ</h3>
+<p id="main-count">0 / 60 枚</p>
+<div id="main-deck"></div>
+
+<h3>EXデッキ</h3>
+<p id="extra-count">0 / 15 枚</p>
+<div id="extra-deck"></div>
+
+    <hr>
+
+ 
+<h2>評価結果</h2>
+
+<button id="calculate-button">
+    デッキパワーを計算
+</button>
+
+<p id="power-result">デッキパワー：未計算</p>
+<p id="rank-result">ランク：未判定</p>
+
+
+<div id="export-buttons">
+
+    <button id="copy-result-button" disabled>
+        評価結果をコピー
+    </button>
+
+    <button id="copy-recipe-button" disabled>
+        デッキレシピをコピー
+    </button>
+
+    <button id="copy-all-button" disabled>
+        評価結果とレシピをコピー
+    </button>
+
+    <p>
+        <label for="deck-name">
+            デッキ名（任意）：
+        </label>
+
+        <input type="text"
+            id="deck-name"
+            placeholder="デッキ名を入力"
+            maxlength="40">
+    </p>
+
+    <button id="download-image-button" disabled>
+        評価結果をPNG画像で保存
+    </button>
+
+    <p id="export-status"></p>
+
+</div>
+
+
+
+<div id="power-details" hidden>
+
+    <h3>評価点の内訳</h3>
+
+    <p id="main-power-result"></p>
+    <p id="extra-power-result"></p>
+    <p id="handtrap-power-result"></p>
+    <p id="theme-power-result"></p>
+
+    <hr>
+
+    <p id="total-power-result"></p>
+
+    <h3>デッキ構成</h3>
+
+    <p id="result-main-count"></p>
+    <p id="result-extra-count"></p>
+    <p id="result-handtrap-count"></p>
+
+</div>
+
+
+
+<script type="module">
+    import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.mjs";
+
+    window.pdfjsLib = pdfjsLib;
+</script>
+
+<script src="./script.js"></script>
+
+</body>
+</html>
