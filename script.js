@@ -11,6 +11,147 @@ let cardDatabaseLoaded = false;
 let banlist = new Map();
 let banlistLoaded = false;
 
+// 同じブラウザでページを更新・再訪しても編集中のデッキを保持する。
+// 評価点などは保存せず、復元時に最新のCSVを参照する。
+const DECK_STORAGE_KEY = "deck-power-checker:deck-state:v1";
+let deckWasCalculated = false;
+
+function saveDeckState() {
+    const snapshotDeck = deck => deck.map(card => ({
+        name: card.name,
+        quantity: card.quantity,
+        invalidQuantity: Boolean(card.invalidQuantity)
+    }));
+    try {
+        localStorage.setItem(DECK_STORAGE_KEY, JSON.stringify({
+            main: snapshotDeck(mainDeck),
+            extra: snapshotDeck(extraDeck),
+            name: document.getElementById("deck-name").value,
+            draft: document.getElementById("deck-import").value,
+            search: document.getElementById("card-search").value,
+            evaluated: deckWasCalculated,
+            mobilePage: document.querySelector(".workspace").dataset.mobilePage,
+            deckView: document.getElementById("tab-deck").dataset.deckView
+        }));
+    } catch (error) {
+        // 保存が制限されたブラウザでも評価や編集は続けられる。
+        console.warn("デッキの端末内保存ができませんでした", error);
+    }
+}
+
+function restoreDeckState() {
+    let state;
+    try {
+        const raw = localStorage.getItem(DECK_STORAGE_KEY);
+        if (!raw) return;
+        state = JSON.parse(raw);
+    } catch (error) {
+        console.warn("保存済みデッキを復元できませんでした", error);
+        return;
+    }
+    if (!state || typeof state !== "object") return;
+    const restoreEntries = entries => Array.isArray(entries)
+        ? entries.filter(card => card && typeof card.name === "string" &&
+            card.name.trim() && Number.isSafeInteger(card.quantity) && card.quantity > 0)
+            .map(card => ({
+                name: card.name, quantity: card.quantity,
+                invalidQuantity: Boolean(card.invalidQuantity),
+                unknown: true, type: "", score: null,
+                handTrap: false, evaluationFlag: 0, modern: false, theme: ""
+            }))
+        : [];
+    mainDeck = restoreEntries(state.main);
+    extraDeck = restoreEntries(state.extra);
+    for (const [id, value] of [
+        ["deck-name", state.name], ["deck-import", state.draft], ["card-search", state.search]
+    ]) {
+        if (typeof value === "string") document.getElementById(id).value = value;
+    }
+    deckWasCalculated = state.evaluated === true;
+
+    const page = ["import", "deck", "result"].includes(state.mobilePage) ? state.mobilePage : "deck";
+    document.querySelector(".workspace").dataset.mobilePage = page;
+    document.querySelectorAll(".mobile-tabs [data-tab]").forEach(button => {
+        const selected = button.dataset.tab === page;
+        button.classList.toggle("active", selected);
+        button.setAttribute("aria-pressed", String(selected));
+    });
+    const view = state.deckView === "extra" ? "extra" : "main";
+    document.getElementById("tab-deck").dataset.deckView = view;
+    document.querySelectorAll(".mobile-deck-tabs button").forEach(button => {
+        button.setAttribute("aria-pressed", String(button.dataset.deckView === view));
+    });
+}
+
+// カード名・枚数を保持し、カード情報・規制・評価は最新版のデータを使う。
+function refreshRestoredCards() {
+    if (!cardDatabaseLoaded) return;
+    const exact = new Map(cardDatabase.map(card => [card.name, card]));
+    const normalized = new Map();
+    for (const card of cardDatabase) {
+        const key = normalizeSearch(card.name);
+        if (!normalized.has(key)) normalized.set(key, card);
+    }
+    const nextMain = [];
+    const nextExtra = [];
+    for (const [deck, wasExtra] of [[mainDeck, false], [extraDeck, true]]) {
+        for (const saved of deck) {
+            const current = exact.get(saved.name) || normalized.get(normalizeSearch(saved.name));
+            const target = (current ? isExtraDeckCard(current) : wasExtra) ? nextExtra : nextMain;
+            const name = current ? current.name : saved.name;
+            const existing = target.find(card => card.name === name);
+            if (existing) {
+                existing.quantity += saved.quantity;
+                existing.invalidQuantity = Boolean(existing.invalidQuantity || saved.invalidQuantity);
+            } else {
+                target.push({
+                    ...(current || saved),
+                    quantity: saved.quantity,
+                    invalidQuantity: Boolean(saved.invalidQuantity)
+                });
+            }
+        }
+    }
+    mainDeck = nextMain;
+    extraDeck = nextExtra;
+}
+
+function commitDeckChanges() {
+    deckWasCalculated = false;
+    renderDecks();
+    saveDeckState();
+}
+
+async function initializeDeckState() {
+    // 入力内容は通信待ちの前に復元する。空の初期デッキで上書きしない。
+    restoreDeckState();
+    renderDecks();
+    for (const id of ["deck-name", "deck-import", "card-search"]) {
+        document.getElementById(id).addEventListener("input", saveDeckState);
+    }
+    window.addEventListener("pagehide", saveDeckState);
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") saveDeckState();
+    });
+
+    await Promise.all([loadCardData(), loadBanlist(), loadThemeTier(), loadThemeDebuff()]);
+    refreshRestoredCards();
+    renderDecks();
+    searchCards();
+
+    // 前回評価済みだった場合のみ、現行のCSVと計算式で評価を再表示。
+    if (deckWasCalculated && cardDatabaseLoaded && banlistLoaded && themeTierLoaded && themeDebuffLoaded) {
+        const valid = getDeckCount(mainDeck) >= 40 && getDeckCount(mainDeck) <= 60 &&
+            getDeckCount(extraDeck) <= 15 && getDeckErrors().length === 0 &&
+            [...mainDeck, ...extraDeck].every(card => Number.isFinite(card.score));
+        if (valid) calculateDeckPower();
+        else {
+            deckWasCalculated = false;
+            saveDeckState();
+        }
+    }
+}
+
 
 // 評価ランクとマシンパワー。SVGとPNGで同一の自作ベクター形状を使用する。
 const RANK_CONFIG = [
@@ -301,7 +442,7 @@ const deck = isExtra ? extraDeck : mainDeck;
         });
     }
 
-    renderDecks();
+    commitDeckChanges();
     searchCards();
 }
 
@@ -320,7 +461,7 @@ function removeCard(deck, cardName) {
         deck.splice(index, 1);
     }
 
-    renderDecks();
+    commitDeckChanges();
     searchCards();
 }
 
@@ -438,7 +579,7 @@ item.appendChild(cardRow);
                 card.quantity = quantity;
                 card.invalidQuantity = false;
 
-                renderDecks();
+                commitDeckChanges();
                 searchCards();
             });
 
@@ -521,6 +662,7 @@ function renderDecks() {
 
     // 評価ボタンの有効・無効を切り替える
     calculateButton.disabled =
+        !cardDatabaseLoaded || !banlistLoaded || !themeTierLoaded || !themeDebuffLoaded ||
         !validDeckSize || errors.length > 0;
 
     // 評価結果の表示
@@ -596,9 +738,7 @@ document.getElementById("export-status")
 document.getElementById("card-search")
     .addEventListener("input", searchCards);
 
-// 起動時の処理
-loadCardData();
-renderDecks();
+// 起動処理は全イベント登録後にまとめて実行。
 
 
 // テーマ名の表記ゆれ（全角英数字・空白・ハイフン）を吸収
@@ -840,6 +980,9 @@ document.getElementById("power-details")
 // PNG画像保存ボタンを有効化
 document.getElementById("download-image-button")
     .disabled = false;
+
+    deckWasCalculated = true;
+    saveDeckState();
 }
 
 
@@ -891,7 +1034,6 @@ async function loadThemeTier() {
     }
 }
 
-loadThemeTier();
 
 
 // 全テーマTier表（カード単位のデバフ）
@@ -917,7 +1059,6 @@ async function loadThemeDebuff() {
         alert("全テーマTierの読み込みに失敗しました");
     }
 }
-loadThemeDebuff();
 
 // 環境Tierによる加点（全テーマTierのデバフとは別）
 function calculateThemeBonus(deck = mainDeck) {
@@ -1018,7 +1159,6 @@ function getCardQuantity(cardName) {
         .reduce((sum, card) => sum + card.quantity, 0);
 }
 
-loadBanlist();
 
 
 
@@ -1157,7 +1297,7 @@ function importDeck() {
     mainDeck = newMainDeck;
     extraDeck = newExtraDeck;
 
-    renderDecks();
+    commitDeckChanges();
     searchCards();
 
     const errors = getDeckErrors();
@@ -1292,7 +1432,7 @@ function editUnknownCard(deck, card) {
         });
     }
 
-    renderDecks();
+    commitDeckChanges();
     searchCards();
 }
 
@@ -1492,6 +1632,7 @@ async function readDeckPdf() {
         // テキスト入力欄に反映
         document.getElementById("deck-import")
             .value = recipe;
+        saveDeckState();
 
         // 読み取りエラーの確認
         const hasUnknown = allCards.some(card =>
@@ -2155,6 +2296,7 @@ async function readDeckImage() {
         const matches=recognition.names.map((item,i)=>chooseImageName(item,visualRanks[i],match,all[i].category));
         const result=formatImageOcrRecipe(layout,matches,recognition.counts);
         document.getElementById("deck-import").value=result.text;
+        saveDeckState();
         status.textContent=`画像抽出完了：メイン${result.sums.main}枚 / EX${result.sums.extra}枚（未確定の枚数を除く）`;
         const problems=result.unrecognized||result.unknownQuantity||result.uncertain||!result.totalsMatch||visualUnavailable;
         if(problems) {
@@ -2234,8 +2376,8 @@ document.getElementById("deck-name")
     document.getElementById("card-search")
         .value = "";
 
-    // デッキ表示・評価結果を更新
-    renderDecks();
+    // デッキ表示・評価結果を更新（保存済みデッキも空にする）
+    commitDeckChanges();
 
     // 検索結果を更新
     searchCards();
@@ -2315,6 +2457,8 @@ async function downloadResultImage() {
         return;
     }
 
+    // 画像の表示・保存によりブラウザがページを離れる前に確実に保存する。
+    saveDeckState();
     try {
 
         const deckName = document
@@ -2740,10 +2884,12 @@ document.getElementById("download-image-button")
             b.setAttribute("aria-pressed", String(b === button));
         });
         if (media.matches) window.scrollTo(0, 0);
+        saveDeckState();
     }));
     decks.forEach(button => button.addEventListener("click", () => {
         panel.dataset.deckView = button.dataset.deckView;
         decks.forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+        saveDeckState();
     }));
     details.querySelector("summary").addEventListener("click", event => {
         if (media.matches) event.preventDefault();
@@ -2751,3 +2897,7 @@ document.getElementById("download-image-button")
     media.addEventListener("change", syncLayout);
     syncLayout();
 })();
+
+
+// 全DOM・イベント・評価処理の準備が完了してからデッキを復元する。
+initializeDeckState();
