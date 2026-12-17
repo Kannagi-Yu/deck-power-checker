@@ -1,90 +1,60 @@
 
 let cardDatabase = [];
+let cardDatabaseOrder = new Map();
 let mainDeck = [];
 let extraDeck = [];
 let themeTier = new Map();
 let themeTierLoaded = false;
+let themeDebuff = new Map();
+let themeDebuffLoaded = false;
+let cardDatabaseLoaded = false;
 let banlist = new Map();
 let banlistLoaded = false;
 
-// カード種類の並び順（同じ種類は元の順序を維持）
-function cardSortOrder(card) {
-    if (card.unknown) return 99;
-    const type = (card.type || "").normalize("NFKC");
-    if (type.includes("魔法")) return 6;
-    if (type.includes("罠")) return 7;
-    const p = type.includes("ペンデュラム");
-    if (type.includes("融合")) return p ? 9 : 8;
-    if (type.includes("シンクロ")) return p ? 11 : 10;
-    if (type.includes("エクシーズ")) return p ? 13 : 12;
-    if (type.includes("リンク")) return 14;
-    if (type.includes("儀式")) return p ? 5 : 2;
-    if (type.includes("通常")) return p ? 3 : 0;
-    if (type.includes("効果") || p) return p ? 4 : 1;
-    return 99;
-}
-function compareCardTypes(a, b) {
-    return cardSortOrder(a) - cardSortOrder(b);
+
+// 評価ランクとマシンパワー。SVGとPNGで同一の自作ベクター形状を使用する。
+const RANK_CONFIG = [
+    { rank: "SS", min: 120, name: "環境トップデッキ", machine: "ジェット機", color: "#E9CA74", silhouette: "#987035", shape: "<path d=\"M55 12 Q60 0 65 12 L69 43 111 76 111 86 70 69 69 94 84 106 84 112 60 104 36 112 36 106 51 94 50 69 9 86 9 76 51 43Z\"/>" },
+    { rank: "S", min: 100, name: "競技向けデッキ", machine: "F1マシン", color: "#C9A449", silhouette: "#88632D", shape: "<g transform=\"translate(60 60) rotate(29) scale(.92) translate(-60 -60)\"><rect x=\"25\" y=\"11\" width=\"70\" height=\"11\" rx=\"2\"/><rect x=\"38\" y=\"19\" width=\"7\" height=\"12\"/><rect x=\"75\" y=\"19\" width=\"7\" height=\"12\"/><rect x=\"19\" y=\"26\" width=\"22\" height=\"24\" rx=\"5\"/><rect x=\"79\" y=\"26\" width=\"22\" height=\"24\" rx=\"5\"/><rect x=\"21\" y=\"76\" width=\"21\" height=\"23\" rx=\"5\"/><rect x=\"78\" y=\"76\" width=\"21\" height=\"23\" rx=\"5\"/><path d=\"M51 25 L69 25 74 38 86 45 83 67 72 70 66 90 68 105 52 105 54 90 48 70 37 67 34 45 46 38Z M54 36 Q60 27 66 36 L66 51 Q60 58 54 51Z\" fill-rule=\"evenodd\"/><path d=\"M39 80 L81 80 81 85 39 85Z M22 104 L48 98 53 103 67 103 72 98 98 104 98 114 22 114Z\"/></g>" },
+    { rank: "A", min: 85, name: "現代テーマデッキ・高パワーデッキ", machine: "スポーツカー", color: "#B95050", silhouette: "#7D3030", shape: "<g transform=\"translate(0 25)\"><path d=\"M5 55 Q19 46 39 43 L52 33 Q63 24 78 29 Q92 32 100 43 L105 43 105 35 116 33 117 38 110 41 110 47 116 51 116 67 108 67 A13 13 0 0 0 82 67 L39 67 A13 13 0 0 0 13 67 L6 67 Q2 62 5 55Z M42 43 L55 35 Q61 31 69 32 L68 43Z M74 32 Q87 34 94 43 L74 43Z\" fill-rule=\"evenodd\"/><circle cx=\"26\" cy=\"67\" r=\"10\"/><circle cx=\"95\" cy=\"67\" r=\"10\"/></g>" },
+    { rank: "B", min: 65, name: "現代カジュアルデッキ", machine: "普通乗用車", color: "#426D9E", silhouette: "#294665", shape: "<g transform=\"translate(0 29)\"><path d=\"M5 33 L26 30 40 14 Q44 10 52 10 L78 10 Q84 11 88 17 L99 30 113 35 117 47 113 52 103 52 A12 12 0 0 0 79 52 L41 52 A12 12 0 0 0 17 52 L5 52Z M34 29 L45 15 58 15 58 29Z M64 15 L78 15 Q82 16 84 20 L91 29 64 29Z\" fill-rule=\"evenodd\"/><circle cx=\"29\" cy=\"51\" r=\"10\"/><circle cx=\"91\" cy=\"51\" r=\"10\"/></g>" },
+    { rank: "C", min: 50, name: "低パワーカジュアルデッキ", machine: "原付バイク", color: "#40866B", silhouette: "#245844", shape: "<g transform=\"translate(120 25) scale(-1 1)\"><path d=\"M12 31 Q18 24 30 24 L47 24 Q52 29 54 40 L77 40 81 18 96 18 100 33 93 43 79 48 19 48 9 42Z\"/><path d=\"M16 20 Q16 17 21 17 L47 17 Q52 17 52 22 L16 22Z M85 22 L82 8 94 8 94 13 87 13 90 22Z M98 33 Q111 36 111 44 L99 44 91 38Z\"/><path d=\"M39 50 A12 12 0 1 0 15 50 A12 12 0 1 0 39 50Z M33 50 A6 6 0 1 1 21 50 A6 6 0 1 1 33 50Z M111 50 A12 12 0 1 0 87 50 A12 12 0 1 0 111 50Z M105 50 A6 6 0 1 1 93 50 A6 6 0 1 1 105 50Z\" fill-rule=\"evenodd\"/></g>" },
+    { rank: "D", min: 35, name: "旧世代相当デッキ", machine: "自転車", color: "#319BBA", silhouette: "#17657D", shape: "<g transform=\"translate(120 26) scale(-1 1)\"><circle cx=\"24\" cy=\"43\" r=\"17\" fill=\"none\" stroke=\"#17657D\" stroke-width=\"5\"/><circle cx=\"96\" cy=\"43\" r=\"17\" fill=\"none\" stroke=\"#17657D\" stroke-width=\"5\"/><path d=\"M22 42 L43 20 38 10 42 8 49 19 78 19 74 8 81 4 91 4 91 8 82 8 98 43 94 45 82 21 66 46 62 47 23 46Z M28 42 L59 42 45 24Z M50 23 L64 39 76 23Z\" fill-rule=\"evenodd\"/><path d=\"M33 7 L49 7 49 12 33 12Z\"/><circle cx=\"61\" cy=\"44\" r=\"6\"/></g>" },
+    { rank: "E", min: -Infinity, name: "初期世代相当デッキ", machine: "三輪車", color: "#B66DAD", silhouette: "#783E71", shape: "<g transform=\"translate(12 12) scale(.8)\" stroke=\"#783E71\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><ellipse cx=\"68\" cy=\"80\" rx=\"12\" ry=\"15\"/><ellipse cx=\"103\" cy=\"92\" rx=\"12\" ry=\"16\"/><ellipse cx=\"30\" cy=\"89\" rx=\"17\" ry=\"22\"/><path d=\"M30 89 L45 29 Q47 19 38 19 L24 18 M45 29 Q46 18 57 18 L73 18 M43 45 L66 45 M39 58 Q75 64 78 88 L101 92 M69 85 L46 79\" fill=\"none\" stroke-width=\"7\"/><path d=\"M55 48 Q70 48 77 43 L78 55 Q72 60 56 55Z\" stroke-width=\"2\"/><path d=\"M29 86 L37 98 52 100 M29 86 L20 78 7 79\" fill=\"none\" stroke-width=\"5\"/><rect x=\"42\" y=\"95\" width=\"17\" height=\"7\" rx=\"2\" stroke=\"none\"/><rect x=\"2\" y=\"76\" width=\"15\" height=\"7\" rx=\"2\" stroke=\"none\"/><rect x=\"16\" y=\"15\" width=\"17\" height=\"7\" rx=\"3\" stroke=\"none\"/><rect x=\"67\" y=\"15\" width=\"17\" height=\"7\" rx=\"3\" stroke=\"none\"/></g>" }
+];
+
+function getRankForPower(power) {
+    // 画面上の小数第2位までの評価点とランクの境界を一致させる。
+    const displayedPower = Number(power.toFixed(2));
+    return RANK_CONFIG.find(item => displayedPower >= item.min);
 }
 
-// 同じタブ内で編集中のデッキを保存
-const deckStorageKey = "deck-power-checker-draft-v1";
-let draftReady = false;
-function saveDeckDraft() {
-    if (!draftReady) return;
-    try {
-        const name = document.getElementById("deck-name").value;
-        if (!mainDeck.length && !extraDeck.length && !name) {
-            sessionStorage.removeItem(deckStorageKey);
-            return;
-        }
-        const pack = deck => deck.map(card => ({
-            name: card.name, quantity: card.quantity,
-            invalidQuantity: Boolean(card.invalidQuantity)
-        }));
-        sessionStorage.setItem(deckStorageKey, JSON.stringify({
-            main: pack(mainDeck), extra: pack(extraDeck), name,
-            evaluated: !document.getElementById("power-details").hidden,
-            page: document.querySelector(".workspace").dataset.mobilePage,
-            view: document.getElementById("tab-deck").dataset.deckView
-        }));
-    } catch (error) { console.warn("デッキの一時保存に失敗", error); }
+// 承認済みバッジを画面とPNGで共通使用。外部画像・画像生成は不使用。
+function rankBadgeSvg(info) {
+    const gradient = info.rank === "SS"
+        ? '<defs><linearGradient id="rank-gold-ss" x1="0%" y1="0%" x2="90%" y2="100%"><stop offset="0%" stop-color="#F1DB98"/><stop offset="45%" stop-color="#E9CA74"/><stop offset="100%" stop-color="#BC953A"/></linearGradient></defs>'
+        : "";
+    const background = info.rank === "SS" ? "url(#rank-gold-ss)" : info.color;
+    const fontSize = info.rank === "SS" ? 72 : 78;
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" role="img" aria-label="ランク ' + info.rank + '">' +
+        gradient +
+        '<rect width="120" height="120" rx="8" fill="' + background + '"/>' +
+        '<g fill="' + info.silhouette + '">' + info.shape + '</g>' +
+        '<text x="60" y="85" font-family="Arial, sans-serif" font-size="' + fontSize + '" font-weight="500" text-anchor="middle" fill="#FFFFFF">' + info.rank + '</text></svg>';
 }
-async function initializeDeckApp() {
-    await Promise.all([loadCardData(), loadThemeTier(), loadBanlist()]);
-    let saved = null;
-    try { saved = JSON.parse(sessionStorage.getItem(deckStorageKey)); }
-    catch (error) { console.warn("一時保存の読み込みに失敗", error); }
-    if (saved && cardDatabase.length && banlistLoaded) {
-        const main = [], extra = [];
-        const lookup = new Map(cardDatabase.map(card => [normalizeSearch(card.name), card]));
-        function restore(rows, fallback) {
-            if (!Array.isArray(rows)) return;
-            for (const row of rows) {
-                if (!row || typeof row.name !== "string" || !Number.isSafeInteger(row.quantity) || row.quantity < 1) continue;
-                const known = lookup.get(normalizeSearch(row.name));
-                const target = known ? (isExtraDeckCard(known) ? extra : main) : fallback;
-                const card = known || {name: row.name, type: "", score: null, handTrap: false, theme: "", unknown: true};
-                const existing = target.find(item => item.name === card.name);
-                if (existing) {
-                    existing.quantity += row.quantity;
-                    existing.invalidQuantity ||= Boolean(row.invalidQuantity);
-                } else target.push({...card, quantity: row.quantity, invalidQuantity: Boolean(row.invalidQuantity)});
-            }
-        }
-        restore(saved.main, main);
-        restore(saved.extra, extra);
-        mainDeck = main;
-        extraDeck = extra;
-        document.getElementById("deck-name").value = typeof saved.name === "string" ? saved.name : "";
-        renderDecks();
-        searchCards();
-        if (saved.evaluated && themeTierLoaded && !document.getElementById("calculate-button").disabled && [...mainDeck, ...extraDeck].every(card => Number.isFinite(card.score))) calculateDeckPower();
-        document.querySelectorAll(".mobile-tabs [data-tab]").forEach(button => { if (button.dataset.tab === saved.page) button.click(); });
-        document.querySelectorAll(".mobile-deck-tabs button").forEach(button => { if (button.dataset.deckView === saved.view) button.click(); });
-    }
-    draftReady = Boolean(cardDatabase.length && banlistLoaded);
-    if (draftReady) saveDeckDraft();
+
+// 同一SVGをCanvasへ描画し、画面のバッジとPNGを一致させる。
+async function loadRankBadgeImage(info) {
+    const img = new Image();
+    const loaded = new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error("ランクバッジを描画できません"));
+    });
+    // 高解像度のPNG保存用にも十分な大きさでSVGを読み込む。
+    const svg = rankBadgeSvg(info).replace('width="120" height="120" viewBox', 'width="360" height="360" viewBox');
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    await loaded;
+    return img;
 }
 
 // CSVの読み込み
@@ -115,10 +85,14 @@ async function loadCardData() {
                 score: columns[2]?.trim()
                     ? Number(columns[2])
                     : null,
+                evaluationFlag: Number(columns[3]?.trim() || 0),
                 handTrap: columns[3]?.trim() === "1",
-                theme: columns[4]?.trim() || ""
+                theme: columns[4]?.trim() || "",
+                modern: columns[5]?.trim() === "1"
             };
-        });
+        }).filter(card => card.name !== "");
+        cardDatabaseOrder = new Map(cardDatabase.map((card, index) => [card.name, index]));
+        cardDatabaseLoaded = true;
 
         status.textContent =
             `カードデータ読み込み成功：${cardDatabase.length}件`;
@@ -128,6 +102,7 @@ async function loadCardData() {
         searchCards();
 
     } catch (error) {
+        cardDatabaseLoaded = false;
         status.textContent =
             "カードデータの読み込みに失敗しました";
 
@@ -162,7 +137,7 @@ function getCardPalette(card) {
     };
     if (card.unknown) return null;
     const pendulum = type.includes("ペンデュラム");
-    const kind = ["魔法", "罠", "融合", "シンクロ", "エクシーズ", "リンク", "儀式", "通常", "効果"].find(k => type.includes(k)) || (pendulum ? "効果" : "");
+    const kind = ["融合", "シンクロ", "エクシーズ", "リンク", "儀式", "通常", "効果", "魔法", "罠"].find(k => type.includes(k)) || (pendulum ? "効果" : "");
     if (!colors[kind]) return null;
     const [top, text] = colors[kind];
     return { top, bottom: pendulum ? colors["魔法"][0] : top, text: pendulum ? "#FFFFFF" : text, pendulum };
@@ -179,6 +154,16 @@ function applyCardPalette(element, card) {
     element.style.setProperty("--card-frame-text", palette.text);
 }
 
+// 検索結果の並び順：カード枠の種類ごと。同じ種類ではCSVの順序を維持。
+const searchTypeOrder = ["通常", "効果", "儀式", "融合", "シンクロ", "エクシーズ", "リンク", "魔法", "罠"];
+function getSearchTypeOrder(card) {
+    const type = (card.type || "").normalize("NFKC");
+    const index = searchTypeOrder.findIndex(kind => type.includes(kind));
+    if (index === -1) return searchTypeOrder.length * 2;
+    // ペンデュラムは対応する種類の通常カードの直後にまとめる。
+    return index * 2 + (type.includes("ペンデュラム") ? 1 : 0);
+}
+
 // カード検索
 function searchCards() {
    const keyword = normalizeSearch(
@@ -191,13 +176,25 @@ function searchCards() {
     results.replaceChildren();
 
     if (keyword === "") {
-        count.textContent = "カード名を入力してください";
+        count.textContent = "";
         return;
     }
 
-    const matchedCards = cardDatabase.filter(card =>
-    normalizeSearch(card.name).includes(keyword)
-).sort(compareCardTypes);
+    // 分類名はフラグ、数字だけの入力は基礎評価点、それ以外はカード名の部分一致。
+    const flagByKeyword = new Map([
+        [normalizeSearch("手札誘発"), 1],
+        [normalizeSearch("汎用カード"), 2],
+        [normalizeSearch("オーバーパワーカード"), 3],
+        [normalizeSearch("汎用EX"), 4]
+    ]);
+    const flag = flagByKeyword.get(keyword);
+    const isScoreSearch = /^\d+$/.test(keyword);
+    const targetScore = isScoreSearch ? Number(keyword) : null;
+    const matchedCards = cardDatabase.filter(card => {
+        if (flag !== undefined) return card.evaluationFlag === flag;
+        if (isScoreSearch) return Number.isFinite(card.score) && card.score === targetScore;
+        return normalizeSearch(card.name).includes(keyword);
+    }).sort((a, b) => getSearchTypeOrder(a) - getSearchTypeOrder(b));
 
     count.textContent =
         `${matchedCards.length}件見つかりました`;
@@ -252,7 +249,6 @@ function isExtraDeckCard(card) {
         "リンク"
     ];
 
-    if (card.type.includes("魔法") || card.type.includes("罠")) return false;
     return extraTypes.some(type =>
         card.type.includes(type)
     );
@@ -329,6 +325,17 @@ function removeCard(deck, cardName) {
 }
 
 
+// デッキも検索結果と同じ種類順・DB内の順序で表示する。
+function getSortedDeck(deck) {
+    return [...deck].sort((a, b) => {
+        if (Boolean(a.unknown) !== Boolean(b.unknown)) return a.unknown ? 1 : -1;
+        const typeOrder = getSearchTypeOrder(a) - getSearchTypeOrder(b);
+        if (typeOrder !== 0) return typeOrder;
+        return (cardDatabaseOrder.get(a.name) ?? Number.MAX_SAFE_INTEGER)
+            - (cardDatabaseOrder.get(b.name) ?? Number.MAX_SAFE_INTEGER);
+    });
+}
+
 // デッキの表示
 function renderDeck(deck, containerId) {
 
@@ -337,7 +344,7 @@ function renderDeck(deck, containerId) {
 
     container.replaceChildren();
 
-    deck.forEach(card => {
+    getSortedDeck(deck).forEach(card => {
 
         const item = document.createElement("div");
         applyCardPalette(item, card);
@@ -460,8 +467,6 @@ item.appendChild(cardRow);
 
 // デッキ全体の表示更新
 function renderDecks() {
-    mainDeck.sort(compareCardTypes);
-    extraDeck.sort(compareCardTypes);
 
     renderDeck(mainDeck, "main-deck");
     renderDeck(extraDeck, "extra-deck");
@@ -549,13 +554,15 @@ document.getElementById("rank-display")
     .hidden = true;
 
 document.getElementById("rank-letter")
-    .textContent = "";
+    .replaceChildren();
 
 document.getElementById("rank-letter")
     .removeAttribute("data-rank");
 
 document.getElementById("rank-result")
     .textContent = "";
+
+document.getElementById("machine-name").textContent = "";
 
 powerResult.classList.remove("calculated");
 
@@ -581,7 +588,6 @@ document.getElementById("export-status")
     // 古い取り込みメッセージを消す
     document.getElementById("import-result")
         .textContent = "";
-    saveDeckDraft();
 }
 
 
@@ -591,20 +597,72 @@ document.getElementById("card-search")
     .addEventListener("input", searchCards);
 
 // 起動時の処理
+loadCardData();
 renderDecks();
 
 
-// デッキの平均評価点
+// テーマ名の表記ゆれ（全角英数字・空白・ハイフン）を吸収
+function normalizeTheme(text) {
+    return (text || "").normalize("NFKC").toLowerCase()
+        .replace(/\s+/g, "")
+        .replace(/[−‐‑–―—－]/g, "-")
+        .replace(/[〜～]/g, "~");
+}
+
+// カード単位の補正。フラグ0の0.9倍はCSVに反映済みなので、ここでは掛けない。
+function getAdjustedCardScore(card) {
+    const theme = normalizeTheme(card.theme);
+    const debuffFactors = { 1: 1, 2: 0.95, 3: 0.9, 4: 0.85 };
+    const factor = theme === normalizeTheme("罠モンスター")
+        ? 1 : (debuffFactors[themeDebuff.get(theme)] ?? 1);
+    return card.score * (card.modern ? 1 : 0.95) * factor;
+}
+
 function getAverageScore(deck) {
     const count = getDeckCount(deck);
-
     if (count === 0) return 0;
+    return deck.reduce((sum, card) =>
+        sum + getAdjustedCardScore(card) * card.quantity, 0) / count;
+}
 
-    const total = deck.reduce((sum, card) => {
-        return sum + card.score * card.quantity;
-    }, 0);
+// 検証時と同じ計算式。加点や減点を個別に返す。
+function evaluateDeckPower(main, extra) {
+    const mainCount = getDeckCount(main);
+    const extraCount = getDeckCount(extra);
+    const mainAverage = getAverageScore(main);
+    const extraAverage = getAverageScore(extra);
+    const mainPower = extraCount === 0 ? mainAverage : mainAverage * 0.35;
+    const extraPower = extraCount === 0 ? 0 : extraAverage * 0.65;
+    const handTrapCount = main.reduce((sum, card) =>
+        sum + (card.evaluationFlag === 1 ? card.quantity : 0), 0);
+    const genericCount = main.reduce((sum, card) =>
+        sum + ([1, 2].includes(card.evaluationFlag) ? card.quantity : 0), 0);
+    const handTrapBonus = handTrapCount === 0 ? -5 : 0;
+    const genericBonus = mainCount ? Math.min(15, 40 * genericCount / mainCount) : 0;
+    const themeBonus = calculateThemeBonus(main);
 
-    return total / count;
+    const allCards = [...main, ...extra];
+    const themeCounts = new Map();
+    allCards.forEach(card => {
+        const theme = normalizeTheme(card.theme);
+        if (theme) themeCounts.set(theme, (themeCounts.get(theme) || 0) + card.quantity);
+    });
+    const lockCount = allCards.reduce((sum, card) =>
+        sum + (card.evaluationFlag === 3 ? card.quantity : 0), 0);
+    const lockBonus = Math.min(18, 6 * lockCount);
+    const genericExNames = new Set(extra.filter(card => {
+        if (card.evaluationFlag !== 4) return false;
+        const theme = normalizeTheme(card.theme);
+        return !theme || (themeCounts.get(theme) || 0) < 7;
+    }).map(card => card.name));
+    const genericExCount = genericExNames.size;
+    const genericExBonus = Math.min(12, 4 * genericExCount);
+
+    const power = mainPower + extraPower + handTrapBonus + genericBonus
+        + themeBonus + lockBonus + genericExBonus;
+    return { mainCount, extraCount, mainAverage, extraAverage, mainPower, extraPower,
+        handTrapCount, genericCount, handTrapBonus, genericBonus, themeBonus,
+        lockCount, lockBonus, genericExCount, genericExBonus, power };
 }
 
 // デッキパワーの計算
@@ -628,7 +686,7 @@ function calculateDeckPower() {
     }
 
     // データの読み込み確認
-    if (!banlistLoaded || !themeTierLoaded) {
+    if (!cardDatabaseLoaded || !banlistLoaded || !themeTierLoaded || !themeDebuffLoaded) {
         alert("評価に必要なデータが読み込まれていません");
         return;
     }
@@ -650,68 +708,16 @@ function calculateDeckPower() {
         return;
     }
 
-    // メイン・EXの平均評価点
-    const mainAverage = getAverageScore(mainDeck);
-    const extraAverage = getAverageScore(extraDeck);
-
-    // メイン・EXの評価点
-    const mainPower = extraCount === 0
-        ? mainAverage
-        : mainAverage * 0.35;
-
-    const extraPower = extraCount === 0
-        ? 0
-        : extraAverage * 0.65;
-
-    // 基本評価点
-    const basePower = mainPower + extraPower;
-
-    // 手札誘発の合計枚数
-    const handTrapCount = mainDeck.reduce(
-        (sum, card) => {
-            return sum +
-                (card.handTrap ? card.quantity : 0);
-        }, 0
-    );
-
-    // 手札誘発による補正
-    const handTrapBonus = handTrapCount === 0
-        ? -5
-        : Math.min(
-            15,
-            40 * handTrapCount / mainCount
-        );
-
-    // テーマTier補正
-    const themeBonus = calculateThemeBonus();
-
-    // 最終評価点
-    const power =
-        basePower + handTrapBonus + themeBonus;
+    const {
+        mainPower, extraPower, genericCount, handTrapBonus,
+        genericBonus, themeBonus, lockCount, lockBonus, genericExCount,
+        genericExBonus, power
+    } = evaluateDeckPower(mainDeck, extraDeck);
 
     // ランク判定
-    let rank;
+    const rankInfo = getRankForPower(power);
+    const rank = rankInfo.rank;
 
-    if (power >= 110) rank = "S";
-    else if (power >= 95) rank = "A";
-    else if (power >= 80) rank = "B";
-    else if (power >= 65) rank = "C";
-    else if (power >= 50) rank = "D";
-    else if (power >= 35) rank = "E";
-    else rank = "F";
-
-    // ランクごとの名称
-    const rankNames = {
-        S: "環境上位",
-        A: "環境中堅",
-        B: "準環境・高パワー",
-        C: "強めのカジュアル",
-        D: "標準的なカジュアル",
-        E: "ファンデッキ",
-        F: "低パワーデッキ"
-    };
-
-  
 // 総合評価点の表示
 const powerResult =
     document.getElementById("power-result");
@@ -735,11 +741,13 @@ powerResult.classList.add("calculated");
 const rankLetter =
     document.getElementById("rank-letter");
 
-rankLetter.textContent = rank;
+rankLetter.innerHTML = rankBadgeSvg(rankInfo);
 rankLetter.dataset.rank = rank;
 
 document.getElementById("rank-result")
-    .textContent = rankNames[rank];
+    .textContent = `（${rankInfo.name}）`;
+
+document.getElementById("machine-name").textContent = `${rankInfo.machine}レベル`;
 
 document.getElementById("rank-display")
     .hidden = false;
@@ -781,12 +789,16 @@ setDetail(
 // 手札誘発補正
 setDetail(
     "handtrap-power-result",
-    "手札誘発補正",
+    "手札誘発なし補正",
     `${handTrapBonus >= 0 ? "+" : ""}${handTrapBonus.toFixed(2)} pt`
 );
 
 document.getElementById("handtrap-power-result")
     .style.color = handTrapBonus < 0 ? "red" : "";
+
+// 手札誘発・汎用カードの採用割合補正
+setDetail("generic-power-result", "手札誘発・汎用補正",
+    `+${genericBonus.toFixed(2)} pt`);
 
 // テーマTier補正
 setDetail(
@@ -794,6 +806,12 @@ setDetail(
     "テーマTier補正",
     `+${themeBonus.toFixed(2)} pt`
 );
+
+// フラグ3・4補正
+setDetail("lock-power-result", "オーバーパワーカード補正",
+    `+${lockBonus.toFixed(2)} pt（${lockCount}枚）`);
+setDetail("generic-ex-power-result", "汎用EX補正",
+    `+${genericExBonus.toFixed(2)} pt（${genericExCount}種）`);
 
 // 総合評価点
 setDetail(
@@ -812,13 +830,8 @@ setDetail(
         .textContent =
         `EXデッキ：${extraCount}枚`;
 
-    const handTrapRatio =
-        handTrapCount / mainCount * 100;
-
-    document.getElementById("result-handtrap-count")
-        .textContent =
-        `汎用手札誘発：${handTrapCount}枚` +
-        `（${handTrapRatio.toFixed(1)}％）`;
+    document.getElementById("result-generic-count").textContent =
+        `手札誘発＋汎用：${genericCount}枚（${(genericCount / mainCount * 100).toFixed(1)}％）`;
 
  // 評価結果の詳細を表示
 document.getElementById("power-details")
@@ -827,7 +840,6 @@ document.getElementById("power-details")
 // PNG画像保存ボタンを有効化
 document.getElementById("download-image-button")
     .disabled = false;
-    saveDeckDraft();
 }
 
 
@@ -862,7 +874,7 @@ async function loadThemeTier() {
 
             if (theme && Number.isInteger(tier)
                 && tier >= 1 && tier <= 5) {
-                themeTier.set(theme, tier);
+                themeTier.set(normalizeTheme(theme), tier);
             }
         });
 
@@ -879,74 +891,62 @@ async function loadThemeTier() {
     }
 }
 
+loadThemeTier();
 
 
-// テーマTierによる補正点の計算
-function calculateThemeBonus() {
+// 全テーマTier表（カード単位のデバフ）
+async function loadThemeDebuff() {
+    try {
+        const response = await fetch("./data/theme_debuff.csv");
+        if (!response.ok) throw new Error("全テーマTier取得失敗");
+        const rows = (await response.text()).replace(/^\uFEFF/, "")
+            .trim().split(/\r?\n/).filter(row => row.trim());
+        themeDebuff.clear();
+        rows.forEach(row => {
+            const [theme, rawTier] = row.split(",");
+            const tier = Number(rawTier);
+            if (theme?.trim() && Number.isInteger(tier) && tier >= 1 && tier <= 4)
+                themeDebuff.set(normalizeTheme(theme), tier);
+        });
+        if (!themeDebuff.size) throw new Error("全テーマTierデータが空です");
+        themeDebuffLoaded = true;
+        console.log(`全テーマTier読み込み成功：${themeDebuff.size}件`);
+    } catch (error) {
+        themeDebuffLoaded = false;
+        console.error(error);
+        alert("全テーマTierの読み込みに失敗しました");
+    }
+}
+loadThemeDebuff();
 
-    const tierPoints = {
-        1: 15,
-        2: 12.5,
-        3: 10,
-        4: 7.5,
-        5: 5
-    };
-
+// 環境Tierによる加点（全テーマTierのデバフとは別）
+function calculateThemeBonus(deck = mainDeck) {
+    const tierPoints = { 1: 15, 2: 12.5, 3: 10, 4: 7.5, 5: 5 };
     const themeCounts = new Map();
     let nonHandTrapCount = 0;
 
-    // メインデッキのテーマ別採用枚数
-    mainDeck.forEach(card => {
-
-        // 手札誘発は集計対象外
-        if (card.handTrap) return;
-
+    deck.forEach(card => {
+        if (card.evaluationFlag === 1) return;
         nonHandTrapCount += card.quantity;
-
-        if (!card.theme) return;
-
-        const current = themeCounts.get(card.theme) || 0;
-
-        themeCounts.set(
-            card.theme,
-            current + card.quantity
-        );
+        const theme = normalizeTheme(card.theme);
+        if (theme) themeCounts.set(theme, (themeCounts.get(theme) || 0) + card.quantity);
     });
-
     if (nonHandTrapCount === 0) return 0;
 
     const bonuses = [];
-
-    // テーマごとの補正点
     themeCounts.forEach((quantity, theme) => {
-
         const tier = themeTier.get(theme);
-        const maxBonus = tierPoints[tier] || 0;
-
-        const ratio = quantity / nonHandTrapCount;
-
-        const bonus =
-            maxBonus * Math.min(1, ratio / 0.3);
-
-        bonuses.push(bonus);
+        if (!tierPoints[tier]) return;
+        bonuses.push({
+            tier,
+            bonus: tierPoints[tier] * Math.min(1, quantity / nonHandTrapCount / 0.3)
+        });
     });
-
-    // 補正点が高い順に並べる
-    bonuses.sort((a, b) => b - a);
-
-    // 最大のテーマは100％
-    // その他のテーマは3分の1
-    const totalBonus = bonuses.reduce(
-        (sum, bonus, index) => {
-            return sum + (index === 0 ? bonus : bonus / 3);
-        }, 0
-    );
-
-    // テーマ補正は最大20点
-    return Math.min(20, totalBonus);
+    // 強いTierを優先。同Tierなら実際の加点が大きいテーマを優先。
+    bonuses.sort((a, b) => a.tier - b.tier || b.bonus - a.bonus);
+    return Math.min(20, bonuses.reduce((sum, entry, index) =>
+        sum + (index === 0 ? entry.bonus : entry.bonus / 3), 0));
 }
-
-
 
 // リミットレギュレーションの読み込み
 async function loadBanlist() {
@@ -1018,6 +1018,7 @@ function getCardQuantity(cardName) {
         .reduce((sum, card) => sum + card.quantity, 0);
 }
 
+loadBanlist();
 
 
 
@@ -1099,6 +1100,8 @@ function importDeck() {
                 type: "",
                 score: null,
                 handTrap: false,
+                evaluationFlag: 0,
+                modern: false,
                 theme: "",
                 unknown: true
             };
@@ -1299,6 +1302,7 @@ function editUnknownCard(deck, card) {
 
 // PDFからデッキレシピを読み取る
 async function readDeckPdf() {
+    if (imageImportBusy || pdfImportBusy) return;
 
     const file = document
         .getElementById("pdf-file").files[0];
@@ -1311,6 +1315,10 @@ async function readDeckPdf() {
         return;
     }
 
+    pdfImportBusy = true;
+    document.getElementById("pdf-import-button").disabled = true;
+    document.getElementById("image-import-button").disabled = true;
+    document.getElementById("import-button").disabled = true;
     result.textContent = "PDFを解析中...";
     result.style.color = "";
 
@@ -1544,8 +1552,13 @@ async function readDeckPdf() {
 
     } finally {
 
-        if (pdf) {
-            await pdf.loadingTask.destroy();
+        try {
+            if (pdf) await pdf.loadingTask.destroy();
+        } finally {
+            pdfImportBusy = false;
+            document.getElementById("pdf-import-button").disabled = false;
+            document.getElementById("image-import-button").disabled = false;
+            document.getElementById("import-button").disabled = false;
         }
     }
 }
@@ -1556,8 +1569,628 @@ document.getElementById("pdf-import-button")
 
 
 
+// JPG/PNG: ニューロン「リスト保存」の印刷用1ページレイアウト専用。
+// 日本語OCRはブラウザ内のWeb Workerで実行する。画像のアップロードは行わない。
+const OCR_SCRIPT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js";
+let ocrLibraryPromise = null;
+let imageImportBusy = false;
+let pdfImportBusy = false;
+
+function loadOcrLibrary() {
+    if (window.Tesseract?.createWorker) return Promise.resolve(window.Tesseract);
+    if (!ocrLibraryPromise) {
+        ocrLibraryPromise = new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            script.src = OCR_SCRIPT_URL;
+            script.async = true;
+            const timer = setTimeout(() => {
+                script.remove();
+                reject(new Error("OCRの読み込みがタイムアウトしました。通信環境を確認してください"));
+            }, 45000);
+            script.onload = () => {
+                clearTimeout(timer);
+                if (window.Tesseract?.createWorker) resolve(window.Tesseract);
+                else reject(new Error("OCRライブラリを初期化できませんでした"));
+            };
+            script.onerror = () => {
+                clearTimeout(timer);
+                script.remove();
+                reject(new Error("OCRライブラリを読み込めませんでした"));
+            };
+            document.head.appendChild(script);
+        }).catch(error => { ocrLibraryPromise = null; throw error; });
+    }
+    return ocrLibraryPromise;
+}
+
+async function readImageCanvas(file) {
+    const url = URL.createObjectURL(file);
+    try {
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = () => reject(new Error("画像を開けませんでした。JPGまたはPNGを選択してください"));
+            img.src = url;
+        });
+        const w = img.naturalWidth, h = img.naturalHeight;
+        if (!w || !h || Math.abs(w / h - 595 / 842) > 0.065) {
+            throw new Error("ニューロンの「リスト保存」で保存した縦長の1ページ画像を選択してください");
+        }
+        if (w < 700 || h < 1000) throw new Error("画像が小さすぎます。縮小していない保存画像を使用してください");
+        const scale = Math.min(1, 1600 / w);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(w * scale);
+        canvas.height = Math.round(h * scale);
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) throw new Error("画像処理を開始できません");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas;
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+
+// 明度データから表の罫線を検出。想定位置の近傍で実際の線を探す。
+function extractNeuronImageRows(imageData) {
+    const {width: w, height: h, data} = imageData;
+    const gray = new Uint8Array(w * h);
+    for (let j = 0, i = 0; i < gray.length; i++, j += 4) {
+        gray[i] = Math.round((data[j] * 299 + data[j+1] * 587 + data[j+2] * 114) / 1000);
+    }
+    function lineScore(axis, pos, lo, hi) {
+        let count = 0;
+        for (let t = lo; t < hi; t += 2) {
+            if (gray[axis === "x" ? t * w + pos : pos * w + t] < (axis === "x" ? 205 : 110)) count++;
+        }
+        return count / Math.ceil((hi - lo) / 2);
+    }
+    function findLine(axis, expected, radius, lo, hi, minScore) {
+        const length = axis === "x" ? w : h;
+        const estimate = Math.round(expected);
+        const left = Math.max(0, estimate - radius);
+        const right = Math.min(length - 1, estimate + radius);
+        let best = estimate, score = -1;
+        for (let p = left; p <= right; p++) {
+            const value = lineScore(axis, p, lo, hi);
+            if (value > score || (value === score && Math.abs(p-estimate) < Math.abs(best-estimate))) {
+                score = value; best = p;
+            }
+        }
+        if (score < minScore) throw new Error("ニューロンのカード一覧表を認識できません。切り抜きや加工をしていない画像を使用してください");
+        // 幅のある罫線は中心に揃える。
+        let a = best, b = best;
+        while (a > left && lineScore(axis, a-1, lo, hi) >= Math.max(minScore, score * 0.94)) a--;
+        while (b < right && lineScore(axis, b+1, lo, hi) >= Math.max(minScore, score * 0.94)) b++;
+        return Math.round((a+b) / 2);
+    }
+    const xRadius = Math.max(5, Math.round(w * .012));
+    const yRadius = Math.max(5, Math.round(h * .006));
+    const mainYStart = Math.round(h * .18), mainYEnd = Math.round(h * .65);
+    const xs = [.114, .356, .4, .642, .686, .928, .972].map(frac =>
+        findLine("x", w * frac, xRadius, mainYStart, mainYEnd, .74));
+    if (xs.some((x, i) => i && x <= xs[i-1])) throw new Error("カード一覧表の列を判別できません");
+    const left = xs[0]+4, right = xs[6]-4, extraRight = xs[2]-4;
+    const mainTop = findLine("y", h * .164, yRadius, left, right, .8);
+    const mainBottom = findLine("y", h * .663, yRadius, left, right, .8);
+    const extraTop = findLine("y", h * .709, yRadius, left, extraRight, .8);
+    const extraBottom = findLine("y", h * .958, yRadius, left, extraRight, .8);
+    // 行の間隔が標準フォーマットから大幅にずれる場合は誤抽出を避ける。
+    const pitch = (mainBottom-mainTop)/30;
+    const epitch = (extraBottom-extraTop)/15;
+    if (Math.abs(pitch/h - 14/842) > .0015 || Math.abs(epitch/h - 14/842) > .0015) {
+        throw new Error("対応していないカード一覧表の行間隔です");
+    }
+
+    function cropInk(x1, y1, x2, y2) {
+        x1 = Math.max(0, Math.round(x1)); x2 = Math.min(w, Math.round(x2));
+        y1 = Math.max(0, Math.round(y1)); y2 = Math.min(h, Math.round(y2));
+        let minX=x2, minY=y2, maxX=-1, maxY=-1, ink=0;
+        for (let y=y1; y<y2; y++) {
+            // 薄い罫線が文字領域へ入った場合も、行全体の黒線を除去する。
+            let dark = 0;
+            for (let x=x1; x<x2; x++) if (gray[y*w+x] < 155) dark++;
+            if (dark > (x2-x1)*.7) continue;
+            for (let x=x1; x<x2; x++) {
+                if (gray[y*w+x] < 145) {
+                    minX=Math.min(minX,x); minY=Math.min(minY,y);
+                    maxX=Math.max(maxX,x); maxY=Math.max(maxY,y); ink++;
+                }
+            }
+        }
+        if (ink < Math.max(5, Math.round(h/2048*8)) || maxY-minY < 2 || maxX-minX < 1) return null;
+        return {x:minX, y:minY, width:maxX-minX+1, height:maxY-minY+1};
+    }
+
+    function rowsFor(column, category, top, bottom, count) {
+        const rows = [];
+        const step = (bottom-top)/count;
+        const mx = Math.max(2, Math.round(w/1447*3));
+        const my = Math.max(1, Math.round(h/2048*1.5));
+        const a=xs[column*2], b=xs[column*2+1], c=xs[column*2+2];
+        for (let n=0; n<count; n++) {
+            const y1 = Math.round(top+n*step)+my, y2 = Math.round(top+(n+1)*step)-my;
+            const nameBox = cropInk(a+mx,y1,b-mx,y2);
+            const countBox = cropInk(b+mx,y1,c-mx,y2);
+            if (nameBox || countBox) {
+                const topEdge=Math.round(top+n*step),bottomEdge=Math.round(top+(n+1)*step);
+                const vx=a+Math.max(2,Math.round(w/1447*2));
+                const vy=topEdge-1;
+                rows.push({category,row:n+1,nameBox,countBox,
+                    nameCell:{x:vx,y:vy,width:b-vx-Math.max(2,Math.round(w/1447*2)),height:bottomEdge-2-vy}});
+            }
+        }
+        return rows;
+    }
+    const main = [
+        ...rowsFor(0,"monster",mainTop,mainBottom,30),
+        ...rowsFor(1,"spell",mainTop,mainBottom,30),
+        ...rowsFor(2,"trap",mainTop,mainBottom,30)
+    ];
+    const extra = rowsFor(0,"extra",extraTop,extraBottom,15);
+    // 合計欄（メイン合計とEX合計）も独立して読み取り、実際の枚数と照合。
+    const margin = Math.max(2, Math.round(w/1447*3));
+    const totals = [
+        {category:"mainTotal", countBox:cropInk(xs[1]+margin, h*.130+3, xs[2]-margin, h*.146-2)},
+        {category:"extraTotal", countBox:cropInk(xs[1]+margin, extraBottom+3, xs[2]-margin, Math.round(extraBottom+epitch)-3)}
+    ];
+    return {main,extra,totals};
+}
+
+// 文字部分だけを余白付きの横書き行に並べ直す。小さな文字を拡大してOCRへ渡す。
+function makeOcrStrip(canvas, entries, boxKey, digitsOnly) {
+    const rowHeight = digitsOnly ? 68 : 76;
+    const targetHeight = digitsOnly ? 36 : 40;
+    const widths = entries.map(row => {
+        const b=row[boxKey];
+        return b ? Math.round(b.width * targetHeight / b.height) : 0;
+    });
+    const width = digitsOnly ? 200 : Math.min(2200, Math.max(240, ...widths) + 34);
+    const strip = document.createElement("canvas");
+    strip.width = width;
+    strip.height = Math.max(rowHeight, entries.length * rowHeight);
+    const ctx = strip.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, strip.width, strip.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    entries.forEach((row, i) => {
+        const b = row[boxKey];
+        if (!b) return;
+        const scale=Math.min(targetHeight/b.height, (width-36)/b.width);
+        const dw=Math.max(1,Math.round(b.width*scale)), dh=Math.max(1,Math.round(b.height*scale));
+        ctx.drawImage(canvas,b.x,b.y,b.width,b.height,digitsOnly ? Math.round((width-dw)/2) : 16,
+            Math.round(i*rowHeight+(rowHeight-dh)/2),dw,dh);
+    });
+    return {strip,rowHeight};
+}
+
+// Tesseract TSVの単語座標を元の行番号へ対応させる。認識できない行も空欄のまま保持。
+function parseOcrTsv(tsv, rowHeight, rowCount) {
+    const rows=Array.from({length:rowCount},()=>[]);
+    String(tsv || "").split(/\r?\n/).forEach(line=>{
+        const fields=line.split("\t");
+        if (fields.length<12 || fields[0]!=="5") return;
+        const [left,top,width,height,confidence]=fields.slice(6,11).map(Number);
+        const word=fields.slice(11).join("\t").trim();
+        if (!word || !Number.isFinite(top+height+left)) return;
+        const index=Math.floor((top+height/2)/rowHeight);
+        if (index>=0 && index<rowCount) rows[index].push({word,left,confidence});
+    });
+    return rows.map(words=>{
+        words.sort((a,b)=>a.left-b.left);
+        return {text:words.map(w=>w.word).join(""),confidence:words.length ? words.reduce((s,w)=>s+(Number.isFinite(w.confidence)?w.confidence:0),0)/words.length : 0};
+    });
+}
+
+function imageOcrNameKey(value) {
+    return normalizeSearch(String(value || ""))
+        .replace(/[\s\u200B\uFEFF]/g,"")
+        .replace(/[‐‑‒–—―−]/g,"-")
+        .replace(/[･·•]/g,"・");
+}
+
+function imageCardCategory(card) {
+    if (isExtraDeckCard(card)) return "extra";
+    if (card.type.includes("魔法")) return "spell";
+    if (card.type.includes("罠")) return "trap";
+    return "monster";
+}
+
+function imageEditDistance(a,b) {
+    const aa=Array.from(a), bb=Array.from(b);
+    let prev=Array.from({length:bb.length+1},(_,i)=>i);
+    for (let i=0;i<aa.length;i++) {
+        const next=[i+1];
+        for(let j=0;j<bb.length;j++) next.push(Math.min(next[j]+1,prev[j+1]+1,prev[j]+(aa[i]===bb[j]?0:1)));
+        prev=next;
+    }
+    return prev[bb.length];
+}
+
+// 完全一致・表記ゆれ一致だけは正式名へ変換する。曖昧な候補を勝手にカードに置き換えない。
+function createImageCardMatcher(database) {
+    const buckets=new Map();
+    database.forEach(card=>{
+        const cat=imageCardCategory(card);
+        if(!buckets.has(cat)) buckets.set(cat,[]);
+        buckets.get(cat).push({name:card.name,key:imageOcrNameKey(card.name)});
+    });
+    return function match(raw, category) {
+        const key=imageOcrNameKey(raw);
+        if (!key) return {name:"",known:false,suggestions:[]};
+        const candidates=buckets.get(category)||[];
+        const exact=candidates.filter(c=>c.key===key);
+        if (exact.length===1) return {name:exact[0].name,known:true,suggestions:[]};
+        // 誤認識が近いカードは確認用候補だけを返す。
+        const threshold=key.length>=10?3:key.length>=5?2:1;
+        const near=[];
+        for (const c of candidates) {
+            if(Math.abs(c.key.length-key.length)>threshold) continue;
+            const dist=imageEditDistance(key,c.key);
+            if(dist<=threshold && dist/Math.max(c.key.length,key.length)<=.34) near.push({...c,dist});
+        }
+        near.sort((a,b)=>a.dist-b.dist || Math.abs(a.key.length-key.length)-Math.abs(b.key.length-key.length));
+        return {name:String(raw).trim(),known:false,suggestions:near.slice(0,3).map(c=>c.name)};
+    };
+}
+
+// カード名の文字画像をDBの正式名と直接照合する（文字認識の補助）。
+// フォントはニューロンの表に近いゴシック体を同梱し、端末間のフォント差を抑える。
+let imageMatchFontPromise = null;
+let imageVisualIndex = null;
+const MATCH_SIG_W=96, MATCH_SIG_H=20;
+
+function loadImageMatchFont() {
+    if (!imageMatchFontPromise) {
+        imageMatchFontPromise = (async()=>{
+            if (!window.FontFace || !document.fonts) throw new Error("文字形状照合用フォントに対応していません");
+            const font=new FontFace("Deck Match Gothic", "url(./assets/deck-match.woff)", {weight:"700"});
+            await font.load();
+            document.fonts.add(font);
+        })().catch(error=>{imageMatchFontPromise=null;throw error;});
+    }
+    return imageMatchFontPromise;
+}
+
+function imageInkBounds(pixels,w,h,threshold=90) {
+    let x1=w,y1=h,x2=-1,y2=-1;
+    for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
+        if(pixels[y*w+x]<=threshold) continue;
+        if(x<x1)x1=x;if(x>x2)x2=x;
+        if(y<y1)y1=y;if(y>y2)y2=y;
+    }
+    return x2>=x1 && y2>=y1 ? {x:x1,y:y1,width:x2-x1+1,height:y2-y1+1} : null;
+}
+
+function makeVisualSignature(pixels,w,h,source,signatureContext,threshold=90) {
+    const b=imageInkBounds(pixels,w,h,threshold);
+    if(!b || b.height<3 || b.width<2)return null;
+    const src=source.getContext("2d",{willReadFrequently:true});
+    const data=src.createImageData(b.width,b.height);
+    for(let y=0,i=0;y<b.height;y++)for(let x=0;x<b.width;x++,i+=4) {
+        const gray=255-pixels[(b.y+y)*w+b.x+x];
+        data.data[i]=data.data[i+1]=data.data[i+2]=gray;
+        data.data[i+3]=255;
+    }
+    src.putImageData(data,0,0);
+    signatureContext.fillStyle="#fff";
+    signatureContext.fillRect(0,0,MATCH_SIG_W,MATCH_SIG_H);
+    signatureContext.imageSmoothingEnabled=true;
+    signatureContext.imageSmoothingQuality="high";
+    signatureContext.drawImage(source,0,0,b.width,b.height,0,0,MATCH_SIG_W,MATCH_SIG_H);
+    const rgba=signatureContext.getImageData(0,0,MATCH_SIG_W,MATCH_SIG_H).data;
+    const ink=new Uint8Array(MATCH_SIG_W*MATCH_SIG_H);
+    for(let n=0;n<ink.length;n++) ink[n]=255-rgba[4*n];
+    return {ink,ratio:b.width/b.height};
+}
+
+// 罫線が文字の上端に重なることがあるため、行内の明るい背景色を差し引く。
+// 横罫線ごと削除すると漢字・カタカナの上端も欠けるため、暗い文字を残す。
+function cleanImageNameCell(canvas,box) {
+    if(!box)return null;
+    const {x,y,width:w,height:h}=box;
+    const ctx=canvas.getContext("2d",{willReadFrequently:true});
+    const rgba=ctx.getImageData(x,y,w,h).data;
+    const pixels=new Uint8Array(w*h);
+    const hist=new Uint16Array(256);
+    for(let row=0;row<h;row++){
+        hist.fill(0);
+        for(let col=0;col<w;col++){
+            const i=4*(row*w+col);
+            const gray=Math.round((rgba[i]*299+rgba[i+1]*587+rgba[i+2]*114)/1000);
+            pixels[row*w+col]=gray;hist[gray]++;
+        }
+        let baseline=255,acc=0;
+        // 85パーセンタイル：横罫線の濃度を推定。
+        for(let g=0;g<256;g++){acc+=hist[g];if(acc>=w*.85){baseline=g;break;}}
+        for(let col=0;col<w;col++){
+            const k=row*w+col;
+            const v=baseline<80 ? 0 : Math.round(Math.max(0,baseline-pixels[k])*255/baseline);
+            pixels[k]=v<45?0:v;
+        }
+    }
+    return {pixels,w,h};
+}
+
+function createImageVisualTools() {
+    const canvas=document.createElement("canvas");canvas.width=1200;canvas.height=80;
+    const textContext=canvas.getContext("2d",{willReadFrequently:true});
+    const source=document.createElement("canvas");source.width=1200;source.height=80;
+    const sigCanvas=document.createElement("canvas");sigCanvas.width=MATCH_SIG_W;sigCanvas.height=MATCH_SIG_H;
+    const sigContext=sigCanvas.getContext("2d",{willReadFrequently:true});
+    function fromName(name,size) {
+        textContext.font='700 '+size+'px "Deck Match Gothic", "Yu Gothic", sans-serif';
+        textContext.textAlign="left";textContext.textBaseline="top";
+        const width=Math.min(canvas.width,Math.max(8,Math.ceil(textContext.measureText(name).width)+12));
+        const height=Math.min(canvas.height,Math.ceil(size*2.5)+8);
+        textContext.fillStyle="#fff";textContext.fillRect(0,0,width,height);
+        textContext.fillStyle="#000";textContext.fillText(name,6,3);
+        const rgba=textContext.getImageData(0,0,width,height).data;
+        const ink=new Uint8Array(width*height);
+        for(let i=0;i<ink.length;i++)ink[i]=255-rgba[i*4];
+        return makeVisualSignature(ink,width,height,source,sigContext,80);
+    }
+    function fromCell(canvas,box) {
+        const clean=cleanImageNameCell(canvas,box);
+        return clean?makeVisualSignature(clean.pixels,clean.w,clean.h,source,sigContext):null;
+    }
+    return {fromName,fromCell};
+}
+
+async function buildImageVisualIndex(database,size,onProgress) {
+    if(imageVisualIndex && imageVisualIndex.database===database && imageVisualIndex.size===size)return imageVisualIndex;
+    await loadImageMatchFont();
+    const visual=createImageVisualTools();
+    const buckets=new Map();
+    for(let i=0;i<database.length;i++){
+        const card=database[i],category=imageCardCategory(card);
+        const sig=visual.fromName(card.name,size);
+        if(sig){
+            if(!buckets.has(category))buckets.set(category,[]);
+            buckets.get(category).push({name:card.name,key:imageOcrNameKey(card.name),...sig});
+        }
+        if(i%150===149){
+            if(onProgress)onProgress(i+1,database.length);
+            await new Promise(resolve=>setTimeout(resolve,0));
+        }
+    }
+    imageVisualIndex={database,size,buckets,visual};
+    return imageVisualIndex;
+}
+
+function imageSignatureDistance(query,candidate) {
+    const widthPenalty=.17*Math.abs(Math.log(candidate.ratio/query.ratio));
+    let sum=0;
+    for(let i=0;i<query.ink.length;i++)sum+=Math.abs(query.ink[i]-candidate.ink[i]);
+    return sum/(query.ink.length*255)+widthPenalty;
+}
+
+function rankImageVisualName(query,candidates,visual=null,size=15) {
+    if(!query || !candidates?.length)return [];
+    const best=[];
+    for(const c of candidates){
+        const widthPenalty=.17*Math.abs(Math.log(c.ratio/query.ratio));
+        if(widthPenalty>.12 || (best.length>=3 && widthPenalty>=best[2].distance))continue;
+        const distance=imageSignatureDistance(query,c);
+        if(best.length<3||distance<best[2].distance){
+            best.push({name:c.name,key:c.key,distance});
+            best.sort((a,b)=>a.distance-b.distance);
+            if(best.length>3)best.pop();
+        }
+    }
+    // 同じような名前は文字のわずかな描画サイズ差に影響される。
+    // 上位候補に限って別サイズでも照合し、より近い距離で再順位付け。
+    if(visual && best.length && (best[0].distance>.20 || (best[1] && best[1].distance-best[0].distance<.045))){
+        for(const item of best){
+            const variant=visual.fromName(item.name,size+1);
+            if(variant)item.distance=Math.min(item.distance,imageSignatureDistance(query,variant));
+        }
+        best.sort((a,b)=>a.distance-b.distance);
+    }
+    return best;
+}
+
+function chooseImageName(raw,visual,match,category) {
+    const ocr=match(raw?.text||"",category);
+    if(!visual?.length)return {...ocr,lowConfidence:!ocr.known||Number(raw?.confidence||0)<65};
+    const first=visual[0],second=visual[1],gap=second?second.distance-first.distance:1;
+    const close=visual.filter(c=>c.distance-first.distance<=.06);
+    const suggestions=visual.map(c=>c.name);
+    const ocrKey=imageOcrNameKey(raw?.text||"");
+    if(ocr.known && close.some(c=>c.key===imageOcrNameKey(ocr.name))){
+        // 辞書の一致と画像の候補が整合していれば、直接一致を優先。
+        const same=ocr.name===first.name;
+        return {...ocr,lowConfidence:!same||Number(raw?.confidence||0)<65,
+            suggestions:same&&Number(raw?.confidence||0)>=65?[]:suggestions,source:"ocr"};
+    }
+    if(first.distance<=.235){
+        // 見た目が十分近い名前だけ自動補完。似た名前の差が小さい場合は確認対象。
+        const nearOcr=ocr.suggestions.includes(first.name)&&ocrKey.length>=3;
+        const needsReview=gap<.025 || (!nearOcr && first.distance>.205);
+        return {name:first.name,known:true,lowConfidence:needsReview,suggestions:needsReview?suggestions:[],
+            source:"visual",original:raw?.text||""};
+    }
+    // 未登録カードなどを無理に既知のカードに置換しない。
+    if(ocr.known)return {...ocr,lowConfidence:true,suggestions,source:"ocr"};
+    return {...ocr,suggestions:[...new Set([...ocr.suggestions,...suggestions])].slice(0,3),lowConfidence:true};
+}
+
+function formatImageOcrRecipe(layout, matches, counts) {
+    const all=[...layout.main,...layout.extra];
+    const labels={monster:"モンスター",spell:"魔法",trap:"罠",extra:"EX"};
+    let unrecognized=0, unknownQuantity=0, uncertain=0, visualCorrected=0;
+    const warnings=[];
+    const recipe={main:[],extra:[]};
+    const sums={main:0,extra:0};
+    all.forEach((r,i)=>{
+        const m=matches[i];
+        const count=String(counts[i]?.text || "").trim();
+        const quantity=/^[1-3]$/.test(count)?Number(count):"不明";
+        const name=m.name || `名称不明_${labels[r.category]}_${r.row}`;
+        const section=r.category==="extra"?"extra":"main";
+        recipe[section].push(`${name.replace(/[\r\n,]/g," ")},${quantity}`);
+        if(typeof quantity==="number") sums[section]+=quantity;
+        else unknownQuantity++;
+        if(!m.known) {
+            unrecognized++;
+            warnings.push(`${labels[r.category]}${r.row}行目：${name}${m.suggestions.length ? " ／候補："+m.suggestions.join("、") : ""}`);
+        }
+        if(quantity==="不明") warnings.push(`${labels[r.category]}${r.row}行目：枚数を確認してください。`);
+        if(m.source==="visual") visualCorrected++;
+        if (m.lowConfidence && m.known) {
+            uncertain++;
+            warnings.push(`${labels[r.category]}${r.row}行目：${name}（要確認）${m.suggestions.length?" ／候補："+m.suggestions.join("、"):""}`);
+        }
+    });
+    const totalResults=counts.slice(all.length).map(c=>/^\d{1,2}$/.test(c?.text || "")?Number(c.text):null);
+    const totalsMatch=totalResults.length===2 && totalResults.every(n=>n!==null) && totalResults[0]===sums.main && totalResults[1]===sums.extra;
+    return {text:["[メインデッキ]",...recipe.main,"[EXデッキ]",...recipe.extra].join("\n"),sums,
+        unrecognized,unknownQuantity,uncertain,visualCorrected,totalsMatch,expected:totalResults,warnings};
+}
+
+async function readDeckImage() {
+    if (imageImportBusy || pdfImportBusy) return;
+    const file=document.getElementById("image-file").files[0];
+    const status=document.getElementById("image-result");
+    const button=document.getElementById("image-import-button");
+    const progress=document.getElementById("image-progress");
+    const notes=document.getElementById("image-notes");
+    const noteList=document.getElementById("image-note-list");
+    const pdfButton=document.getElementById("pdf-import-button");
+    const applyButton=document.getElementById("import-button");
+    if(!file) { alert("JPGまたはPNGの画像ファイルを選択してください"); return; }
+    if(!cardDatabaseLoaded || !cardDatabase.length) { alert("カードデータの読み込みが完了していません"); return; }
+    if(file.size>20*1024*1024) { status.textContent="画像は20MB以下のJPGまたはPNGを選択してください。"; status.style.color="red"; return; }
+    imageImportBusy=true;
+    button.disabled=pdfButton.disabled=applyButton.disabled=true;
+    status.style.color=""; status.textContent="画像の表を確認中...";
+    progress.hidden=false; progress.removeAttribute("value");
+    notes.hidden=true; notes.open=false; noteList.replaceChildren();
+    let worker=null;
+    try {
+        const canvas=await readImageCanvas(file);
+        const ctx=canvas.getContext("2d");
+        const layout=extractNeuronImageRows(ctx.getImageData(0,0,canvas.width,canvas.height));
+        const all=[...layout.main,...layout.extra];
+        if(!all.length) throw new Error("カード名・枚数の欄から文字を検出できませんでした");
+        let visualRanks=all.map(()=>[]);
+        let visualUnavailable=false;
+        try {
+            status.textContent="カード名の照合用データを準備中...";
+            const index=await buildImageVisualIndex(cardDatabase,Math.max(10,Math.round(canvas.width/1447*15)),(loaded,total)=>{
+                progress.value=loaded/total*32;
+                status.textContent=`カード名の照合用データを準備中：${loaded}/${total}`;
+            });
+            status.textContent="画像とカード名を照合中...";
+            for(let i=0;i<all.length;i++){
+                const row=all[i];
+                visualRanks[i]=rankImageVisualName(index.visual.fromCell(canvas,row.nameCell),index.buckets.get(row.category),index.visual,index.size);
+                if(i%8===7)await new Promise(resolve=>setTimeout(resolve,0));
+            }
+        } catch(error) {
+            visualUnavailable=true;
+            console.warn("文字形状照合を利用できないためOCRへ切り替えます",error);
+        }
+        const ocrRows=all.map((row,i)=>({...row,originalIndex:i})).filter(row=>{
+            const [first,second]=visualRanks[row.originalIndex];
+            return !first || first.distance>.205 || (second && second.distance-first.distance<.025);
+        });
+        status.textContent="OCRの準備中（初回は読み込みに時間がかかります）...";
+        const engine=await loadOcrLibrary();
+        let done=0;
+        const batchSize=18;
+        const total=ocrRows.length+Math.ceil((all.length+layout.totals.length)/batchSize);
+        worker=await engine.createWorker(["jpn","eng"],1,{
+            logger:m=>{
+                if(m.status==="recognizing text" && Number.isFinite(m.progress)) progress.value=Math.min(99,32+(done+m.progress)/total*67);
+            },
+            // 日本語と英語の学習データを取得するが、デッキ画像は端末内で処理する。
+        });
+        const recognition={names:all.map(()=>({text:"",confidence:0})),counts:[]};
+        async function runBatches(entries,boxKey,digitsOnly,destination) {
+            await worker.setParameters({tessedit_pageseg_mode:"6",tessedit_char_whitelist:digitsOnly?"0123456789":"",preserve_interword_spaces:"0",user_defined_dpi:"300"});
+            for(let start=0;start<entries.length;start+=batchSize) {
+                const batch=entries.slice(start,start+batchSize);
+                const {strip,rowHeight}=makeOcrStrip(canvas,batch,boxKey,digitsOnly);
+                status.textContent=(digitsOnly?"枚数":"カード名")+"を認識中："+Math.min(start+batch.length,entries.length)+"/"+entries.length+"行";
+                const response=await worker.recognize(strip,{}, {tsv:true});
+                const parsed=parseOcrTsv(response.data.tsv,rowHeight,batch.length);
+                destination.push(...parsed.map((value,i)=>batch[i][boxKey]?value:{text:"",confidence:0}));
+                strip.width=strip.height=1; // メモリ開放
+                done++;
+                progress.value=Math.min(99,32+done/total*67);
+            }
+        }
+        // 文字形状で確定しにくい行だけ、1行ずつOCRで再確認する。
+        await worker.setParameters({tessedit_pageseg_mode:"7",tessedit_char_whitelist:"",preserve_interword_spaces:"0",user_defined_dpi:"300"});
+        for(let i=0;i<ocrRows.length;i++){
+            const row=ocrRows[i];
+            status.textContent=`カード名を再確認中：${i+1}/${ocrRows.length}行`;
+            const clean=cleanImageNameCell(canvas,row.nameCell);
+            if(clean){
+                const b=imageInkBounds(clean.pixels,clean.w,clean.h,80);
+                if(b){
+                    const source=document.createElement("canvas");source.width=b.width;source.height=b.height;
+                    const c=source.getContext("2d");
+                    const id=c.createImageData(b.width,b.height);
+                    for(let y=0,j=0;y<b.height;y++) for(let x=0;x<b.width;x++,j+=4){
+                        const v=255-clean.pixels[(b.y+y)*clean.w+b.x+x];
+                        id.data[j]=id.data[j+1]=id.data[j+2]=v;id.data[j+3]=255;
+                    }
+                    c.putImageData(id,0,0);
+                    const {strip}=makeOcrStrip(source,[{nameBox:{x:0,y:0,width:b.width,height:b.height}}],"nameBox",false);
+                    try {
+                        const response=await worker.recognize(strip);
+                        recognition.names[row.originalIndex]={text:String(response.data.text||"").trim(),confidence:response.data.confidence||0};
+                    } finally { strip.width=strip.height=source.width=source.height=1; }
+                }
+            }
+            done++;
+            progress.value=Math.min(99,32+done/total*67);
+        }
+        await runBatches([...all,...layout.totals],"countBox",true,recognition.counts);
+        const match=createImageCardMatcher(cardDatabase);
+        const matches=recognition.names.map((item,i)=>chooseImageName(item,visualRanks[i],match,all[i].category));
+        const result=formatImageOcrRecipe(layout,matches,recognition.counts);
+        document.getElementById("deck-import").value=result.text;
+        status.textContent=`画像抽出完了：メイン${result.sums.main}枚 / EX${result.sums.extra}枚（未確定の枚数を除く）`;
+        const problems=result.unrecognized||result.unknownQuantity||result.uncertain||!result.totalsMatch||visualUnavailable;
+        if(problems) {
+            status.style.color=result.unrecognized||result.unknownQuantity||!result.totalsMatch||visualUnavailable?"var(--error)":"#FFD09A";
+            status.textContent+=`／未認識${result.unrecognized}件・候補要確認${result.uncertain}件・枚数要確認${result.unknownQuantity}件。読み取り結果を確認してください。`;
+        } else {
+            status.style.color="green";
+            status.textContent+="（合計枚数一致。カード名も必ず確認してください）";
+        }
+        const report=[`画像の合計欄：メイン${result.expected[0]??"不明"}枚 / EX${result.expected[1]??"不明"}枚`, `カード名の文字形状による補完：${result.visualCorrected}件（元画像と必ず照合してください）`];
+        if(visualUnavailable) report.push("文字形状照合用フォントを読み込めませんでした。assets/deck-match.woff が正しい場所にあるか確認してください。");
+        if(!result.totalsMatch) report.push("合計欄と抽出した枚数が一致しない、または合計欄を認識できませんでした。");
+        if(result.uncertain) report.push(`名称の確認が必要なカード：${result.uncertain}件（テキスト欄で原画像と照合してください）`);
+        report.push(...result.warnings);
+        report.forEach(line=>{
+            const item=document.createElement("li");
+            item.textContent=line; noteList.appendChild(item);
+        });
+        notes.hidden=false; notes.open=Boolean(problems);
+        progress.value=100;
+    } catch(error) {
+        status.textContent="画像読み込み失敗："+error.message;
+        status.style.color="red";
+        console.error(error);
+    } finally {
+        if(worker) { try { await worker.terminate(); } catch(error) { console.warn(error); } }
+        progress.hidden=true; imageImportBusy=false;
+        button.disabled=pdfButton.disabled=applyButton.disabled=false;
+    }
+}
+
+document.getElementById("image-import-button").addEventListener("click",readDeckImage);
+
 // デッキの一括リセット
 function resetDeck() {
+    if (imageImportBusy || pdfImportBusy) { alert("読み込み完了後にリセットしてください"); return; }
 
     // リセット前の確認
     if (!confirm(
@@ -1586,6 +2219,13 @@ document.getElementById("deck-name")
     document.getElementById("pdf-result")
         .textContent = "";
 
+    // 画像取り込み欄を初期化
+    document.getElementById("image-file").value = "";
+    document.getElementById("image-result").textContent = "";
+    document.getElementById("image-notes").hidden = true;
+    document.getElementById("image-notes").open = false;
+    document.getElementById("image-note-list").replaceChildren();
+
     // テキスト取り込み結果を初期化
     document.getElementById("import-result")
         .textContent = "";
@@ -1613,7 +2253,7 @@ function createRecipeText() {
     return [
         "[メインデッキ]",
 
-        ...mainDeck.map(card =>
+        ...getSortedDeck(mainDeck).map(card =>
             `${card.name},${card.quantity}`
         ),
 
@@ -1621,7 +2261,7 @@ function createRecipeText() {
 
         "[EXデッキ]",
 
-        ...extraDeck.map(card =>
+        ...getSortedDeck(extraDeck).map(card =>
             `${card.name},${card.quantity}`
         )
 
@@ -1687,22 +2327,12 @@ async function downloadResultImage() {
 
     const power = getResultText("power-result");
 
-const rankLetter = getResultText("rank-letter");
-
-const rank =
-    `${rankLetter}（${getResultText("rank-result")}）`;
-
-        // ランクごとの色
-  const rankColors = {
-    S: "#C9A449",
-    A: "#B95050",
-    B: "#426D9E",
-    C: "#40866B",
-    D: "#319BBA",
-    E: "#B66DAD",
-    F: "#D99045"
-};
-      
+        const rankLetter = document.getElementById("rank-letter").dataset.rank;
+        const rankInfo = RANK_CONFIG.find(item => item.rank === rankLetter);
+        if (!rankInfo) throw new Error("ランクを取得できません");
+        const rankName = getResultText("rank-result");
+        const machineName = getResultText("machine-name");
+        const badgeImage = await loadRankBadgeImage(rankInfo);
 
         // 画像の基本設定
         const width = 1200;
@@ -1719,11 +2349,11 @@ const rank =
             1
         );
 
-        const recipeTop = deckName ? 570 : 510;
+        const recipeTop = deckName ? 670 : 610;
 
         const height =
             recipeTop + 65 +
-            maxRows * rowHeight + 100;
+            maxRows * rowHeight + 128;
 
         // Canvasを作成
         const canvas = document.createElement("canvas");
@@ -1843,39 +2473,29 @@ const rank =
             offset = 60;
         }
 
-        // ランクの背景
-        ctx.fillStyle =
-            rankColors[rankLetter] || "#64748B";
+        // 画面と同じ構成：得点・マシンレベル・デッキ分類の右にランクバッジ。
+        const badgeSize = 170;
+        ctx.drawImage(badgeImage, width - padding - badgeSize, 137 + offset, badgeSize, badgeSize);
 
-        ctx.fillRect(
-            padding, 145 + offset, 150, 150
-        );
-
-        // ランク
-        drawText(
-            rankLetter,
-            padding + 75,
-            220 + offset,
-            100, "#FFFFFF", true, "center"
-        );
-
-        // 総合評価点
         drawText(
             "DECK POWER",
-            230, 165 + offset,
-            24, "#AABED5", true
+            padding, 151 + offset,
+            23, "#AABED5", true
         );
-
         drawText(
             power,
-            230, 220 + offset,
-            64, "#FFFFFF", true
+            padding, 196 + offset,
+            56, "#FFFFFF", true
         );
-
-        drawText(
-            rank,
-            230, 280 + offset,
-            28, "#D5E2F0"
+        drawFitText(
+            machineName,
+            padding, 249 + offset, width - 2 * padding - badgeSize - 28,
+            32, "#FFFFFF", true
+        );
+        drawFitText(
+            rankName,
+            padding, 285 + offset, width - 2 * padding - badgeSize - 28,
+            24, "#D5E2F0", true
         );
 
         drawLine(315 + offset);
@@ -1891,7 +2511,10 @@ const rank =
             "main-power-result",
             "extra-power-result",
             "handtrap-power-result",
-            "theme-power-result"
+            "generic-power-result",
+            "theme-power-result",
+            "lock-power-result",
+            "generic-ex-power-result"
         ];
 
         detailIds.forEach((id, index) => {
@@ -1918,7 +2541,7 @@ const rank =
         const countIds = [
             "result-main-count",
             "result-extra-count",
-            "result-handtrap-count"
+            "result-generic-count"
         ];
 
         countIds.forEach((id, index) => {
@@ -2021,12 +2644,18 @@ const rank =
         );
 
         // フッター
-        drawLine(height - 75);
+        drawLine(height - 103);
 
         drawText(
             "※独自の評価基準によるデッキパワーの参考指標です。",
             padding,
-            height - 40,
+            height - 68,
+            20, "#AABED5"
+        );
+
+        drawFitText(
+            "修正に関するお問い合わせは X：@U_Nagi_Nagi8888（巫部 優）まで",
+            padding, height - 36, width - 2 * padding,
             20, "#AABED5"
         );
 
@@ -2055,7 +2684,6 @@ const rank =
 
         document.body.appendChild(link);
 
-        saveDeckDraft();
         link.click();
         link.remove();
 
@@ -2123,12 +2751,3 @@ document.getElementById("download-image-button")
     media.addEventListener("change", syncLayout);
     syncLayout();
 })();
-
-// 保存・復元の初期化
-document.getElementById("deck-name").addEventListener("input", saveDeckDraft);
-window.addEventListener("pagehide", saveDeckDraft);
-document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") saveDeckDraft();
-});
-document.querySelectorAll(".mobile-tabs button, .mobile-deck-tabs button").forEach(button => button.addEventListener("click", saveDeckDraft));
-initializeDeckApp();

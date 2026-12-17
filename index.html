@@ -5,7 +5,16 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>デッキパワーチェッカー</title>
-    <link rel="stylesheet" href="./style.css?v=23">
+    <link rel="stylesheet" href="./style.css?v=35">
+    <style>
+        /* 追加した評価内訳だけ、既存の左右整列に合わせる */
+        #generic-power-result, #lock-power-result, #generic-ex-power-result {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 8px;
+        }
+    </style>
 </head>
 
 <body>
@@ -13,10 +22,11 @@
     <header class="site-header">
         <div class="header-title">
             <h1>DECK POWER CHECKER</h1>
-            <span class="beta-label">β版</span>
         </div>
 
-        <p>遊戯王マスターデュエル デッキ評価ツール</p>
+        <!-- 更新時に日付を変更してください -->
+        <p class="last-updated">最終更新日：<time datetime="2026-12-17">2026年12月17日</time></p>
+        <p class="header-subtitle">遊戯王マスターデュエル デッキ評価ツール</p>
         <p id="data-status">カードデータ読み込み中...</p>
     </header>
 
@@ -42,44 +52,52 @@
 
     <summary>デッキ取り込み</summary>
 
-                <h3>PDFから取り込む</h3>
+                <div class="import-common-note">
+                    <p><strong>他のユーザーのデッキを取り込む場合（PC・スマートフォン共通）</strong></p>
+                    <p>ニューロンで保存できるデッキは「マイデッキ」に登録されているデッキのみです。他のユーザーのデッキは「デッキをコピー」ボタンを押してマイデッキにコピーし、以下の手順を行ってください。</p>
+                </div>
 
-                <p class="description">
-                    遊戯王ニューロンの公式カードデータベースから
-                    出力したデッキレシピPDFを選択してください。
-                </p>
-
-                <input type="file"
-                       id="pdf-file"
-                       accept=".pdf,application/pdf">
-
-                <button id="pdf-import-button">
-                    PDFを読み込む
-                </button>
-
-                <p id="pdf-result"></p>
+                <h3>PDFから取り込む（PC向け）</h3>
+                <ol class="import-instructions">
+                    <li>PC版の遊戯王ニューロン（公式カードデータベース）の「マイデッキ」から取り込みたいデッキを表示してください。</li>
+                    <li>「PDF」の項目にある「PDFで保存」ボタンを押し、デッキレシピをPDF形式で保存してください。</li>
+                    <li>本ツールで保存したPDFファイルを選択してください。</li>
+                    <li>「PDFを読み込む」ボタンを押してください。</li>
+                    <li>読み込まれたカードリストを確認し、「デッキに反映」ボタンを押すことで取り込みが完了します。</li>
+                </ol>
+                <input type="file" id="pdf-file" accept=".pdf,application/pdf">
+                <button id="pdf-import-button">PDFを読み込む</button>
+                <p id="pdf-result" role="status"></p>
 
                 <hr>
 
-                <h3>テキストから取り込む</h3>
+                <h3>画像から取り込む（スマートフォン向け）</h3>
+                <ol class="import-instructions">
+                    <li>遊戯王ニューロンアプリの「マイデッキ」を開いてください。</li>
+                    <li>取り込みたいデッキを選択してください。</li>
+                    <li>「確認」ボタンを押してください。</li>
+                    <li>「リスト保存」ボタンを押してください。</li>
+                    <li>「画像を保存」を選択し、デッキレシピ画像を保存してください。</li>
+                    <li>本ツールで保存したJPGまたはPNG画像を選択し、「画像を読み込む」ボタンを押してください。</li>
+                    <li>読み込まれたカードリストを確認し、「デッキに反映」ボタンを押してください。</li>
+                </ol>
+                <p class="description">※文字認識とカード名の形状照合で読み取ります。似た名前のカードや未登録カードは誤認識する場合があるため、取り込み前に元画像と照合してください。初回は照合用データの準備に時間がかかります。画像は端末内で処理されます。</p>
+                <input type="file" id="image-file" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
+                <button id="image-import-button">画像を読み込む</button>
+                <progress id="image-progress" max="100" hidden aria-label="画像読み込みの進捗"></progress>
+                <p id="image-result" role="status"></p>
+                <details id="image-notes" hidden>
+                    <summary>画像読み取り結果の確認</summary>
+                    <ul id="image-note-list"></ul>
+                </details>
 
-                <p class="description">
-                    「カード名,枚数」の形式で1行ずつ入力してください。
-                </p>
+                <hr>
 
-                <textarea id="deck-import"
-                          rows="8"
-                          placeholder="灰流うらら,3"></textarea>
-
-                <p class="description">
-                    AIを利用してデッキレシピ画像を
-                    テキスト化したものも取り込めます。
-                    読み取り結果は必ずご確認ください。
-                </p>
-
-                <button id="import-button">
-                    デッキに反映
-                </button>
+                <h3>テキストから取り込む（共通）</h3>
+                <p class="description">「カード名,枚数」の形式で1行ずつ入力してください。PDF・画像を読み込んだ結果もこの欄に表示されます。</p>
+                <textarea id="deck-import" rows="8" placeholder="灰流うらら,3&#10;増殖するG,2&#10;無限泡影,3"></textarea>
+                <p class="description">AIを利用してデッキレシピ画像や公開デッキのURLをテキスト化したものも取り込めます。AIには「このデッキレシピをカード名,枚数の形式で1行ずつ出力してください」と指示してください。読み取り結果は必ずご確認ください。</p>
+                <button id="import-button">デッキに反映</button>
 
           <p id="import-result"></p>
 
@@ -91,9 +109,15 @@
 
                 <input type="text"
                        id="card-search"
-                       placeholder="カード名を入力してください"
+                       placeholder="カード名・分類名・評価点で検索"
+                       aria-describedby="search-guide"
                        autocomplete="off">
 
+                <p id="search-guide">
+                    <span>カード名（部分一致）で検索ができます。</span>
+                    <span>0～99の数値でその点数で評価されているカードの検索ができます。</span>
+                    <span>分類検索（完全一致）「手札誘発」「汎用カード」「オーバーパワーカード」「汎用EX」で検索することでこれに分類されて評価に補正をかけているカードが検索できます。</span>
+                </p>
                 <p id="search-count"></p>
 
                 <div id="search-results"
@@ -177,6 +201,8 @@
 
         <div id="rank-letter"></div>
 
+        <p id="machine-name"></p>
+
         <p id="rank-result"></p>
 
     </div>
@@ -192,12 +218,25 @@
 
                 <section class="result-section">
 
+                    <h3>デッキ構成</h3>
+
+                    <p id="result-main-count"></p>
+                    <p id="result-extra-count"></p>
+                    <p id="result-generic-count"></p>
+
+                </section>
+
+                <section class="result-section">
+
                     <h3>評価点の内訳</h3>
 
                     <p id="main-power-result"></p>
                     <p id="extra-power-result"></p>
                     <p id="handtrap-power-result"></p>
+                    <p id="generic-power-result"></p>
                     <p id="theme-power-result"></p>
+                    <p id="lock-power-result"></p>
+                    <p id="generic-ex-power-result"></p>
 
                     <hr>
 
@@ -205,17 +244,53 @@
 
                 </section>
 
-                <section class="result-section">
-
-                    <h3>デッキ構成</h3>
-
-                    <p id="result-main-count"></p>
-                    <p id="result-extra-count"></p>
-                    <p id="result-handtrap-count"></p>
-
-                </section>
-
             </div>
+
+            <details class="rating-criteria">
+                <summary>評価基準について</summary>
+                <div class="rating-criteria-body">
+                    <p>本ツールは、カード単体の性能、所属テーマの強さ、汎用カードの採用状況などからデッキパワーを数値化し、対戦相手とのデッキパワーの差を把握することを目的としています。</p>
+
+                    <h3>カード単体の評価</h3>
+                    <p>カードの召喚条件・効果の発動条件・初動性能・展開力、妨害性能・耐性、汎用性などを確認し、過去および現在の対戦環境やデッキレシピでの採用状況も参考にして、独自に評価点を設定しています。</p>
+
+                    <h3>基礎評価点</h3>
+                    <p>メインデッキとEXデッキそれぞれについて、採用枚数を反映したカードの平均評価点を算出し、メインデッキの平均点とEXデッキの平均点を35：65の割合で合算します。</p>
+                    <p>EXデッキを採用していない場合は、メインデッキの平均点を100％として計算します。また、登場時期や所属テーマのパワー水準に応じて、カード単体の評価点に減点補正をかけています。</p>
+
+                    <h3>評価点の補正</h3>
+                    <dl>
+                        <dt>手札誘発なし補正</dt>
+                        <dd>汎用手札誘発カードをメインデッキに1枚も採用していない場合、5点減点します。</dd>
+                        <dt>手札誘発・汎用補正</dt>
+                        <dd>手札誘発や妨害・盤面突破などに優れた汎用カードのメインデッキでの採用割合に応じて、最大15点加点します。</dd>
+                        <dt>テーマTier補正</dt>
+                        <dd>環境におけるテーマの強さと、手札誘発を除いたメインデッキでの採用割合に応じて加点します。複数の環境テーマを採用している場合は、最も上位のTierのテーマの加点を基準とし、その他のテーマの加点を3分の1に抑えます。最大20点加点します。</dd>
+                        <dt>オーバーパワーカード補正</dt>
+                        <dd>強力な制圧効果、耐性・高打点、相手の行動を大幅に制限する効果など、カジュアル対戦においてはゲーム展開を一方的にしやすいカードに対し、採用1枚につき6点、最大18点加点します。</dd>
+                        <dt>汎用EX補正</dt>
+                        <dd>幅広いデッキで強力な性能を発揮する汎用EXモンスターに対し、採用1種類につき4点、最大12点加点します。デッキ全体でそのカードと同じ所属テーマのカードを7枚以上採用している場合は、そのカードへの加点を免除します。</dd>
+                    </dl>
+
+                    <h3>評価ランク</h3>
+                    <table class="criteria-rank-table">
+                        <thead>
+                            <tr><th scope="col">ランク</th><th scope="col">評価点</th><th scope="col">目安・マシンパワー</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="SS">SS</span></th><td>120以上</td><td>環境トップデッキ<span class="criteria-machine">ジェット機</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="S">S</span></th><td>100～120未満</td><td>競技向けデッキ<span class="criteria-machine">F1マシン</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="A">A</span></th><td>85～100未満</td><td>現代テーマデッキ・高パワーデッキ<span class="criteria-machine">スポーツカー</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="B">B</span></th><td>65～85未満</td><td>現代カジュアルデッキ<span class="criteria-machine">普通乗用車</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="C">C</span></th><td>50～65未満</td><td>低パワーカジュアルデッキ<span class="criteria-machine">原付バイク</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="D">D</span></th><td>35～50未満</td><td>旧世代相当デッキ<span class="criteria-machine">自転車</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="E">E</span></th><td>35未満</td><td>初期世代相当デッキ<span class="criteria-machine">三輪車</span></td></tr>
+                        </tbody>
+                    </table>
+                    <p class="criteria-note">マシンパワーはデッキ間の性能差を直感的にイメージするための乗り物による比喩です。</p>
+                    <p class="criteria-note">※評価結果はあくまでデッキパワーの目安です。実際の勝率やデッキ間の相性、プレイヤーの技量を保証するものではありません。</p>
+                </div>
+            </details>
 
             <div id="export-buttons">
 
@@ -248,8 +323,16 @@
         </p>
 
         <p>
-            現在はβ版のため、未登録のカードがあります。
+            未登録のカードがある場合があります。
             評価基準や機能は今後変更される場合があります。
+        </p>
+
+        <p>
+            新規カードは実装後、順次評価を追加します。環境補正（テーマTier補正）は毎月15日に更新します。
+        </p>
+        <p class="contact-note">
+            カードの評価点や記載内容の修正に関するお問い合わせは、
+            X：<a href="https://x.com/U_Nagi_Nagi8888" target="_blank" rel="noopener noreferrer">@U_Nagi_Nagi8888（巫部 優）</a>までお願いいたします。
         </p>
 
     </footer>
@@ -260,7 +343,7 @@
         window.pdfjsLib = pdfjsLib;
     </script>
 
-    <script src="./script.js?v=24"></script>
+    <script src="./script.js?v=34"></script>
 
 </body>
 </html>
