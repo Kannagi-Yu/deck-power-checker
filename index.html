@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>デッキパワーチェッカー</title>
-    <link rel="stylesheet" href="./style.css?v=35">
+    <link rel="stylesheet" href="./style.css?v=37">
     <style>
         /* 追加した評価内訳だけ、既存の左右整列に合わせる */
         #generic-power-result, #lock-power-result, #generic-ex-power-result {
@@ -25,7 +25,7 @@
         </div>
 
         <!-- 更新時に日付を変更してください -->
-        <p class="last-updated">最終更新日：<time datetime="2026-12-17">2026年12月17日</time></p>
+        <p class="last-updated">最終更新日：<time datetime="2026-12-18">2026年12月18日</time></p>
         <p class="header-subtitle">遊戯王マスターデュエル デッキ評価ツール</p>
         <p id="data-status">カードデータ読み込み中...</p>
     </header>
@@ -41,6 +41,8 @@
             評価結果
         </button>
     </nav>
+
+    <div id="mobile-card-details-slot" class="mobile-card-details-slot"></div>
 
     <main class="workspace" data-mobile-page="deck">
 
@@ -139,6 +141,13 @@
                     リセット
                 </button>
 
+            </div>
+
+            <div id="desktop-card-details-slot" class="desktop-card-details-slot">
+                <label class="card-details-toggle" for="show-card-details">
+                    <input type="checkbox" id="show-card-details">
+                    <span>カードの評価点・分類を表示する</span>
+                </label>
             </div>
 
             <div class="deck-name-field">
@@ -287,7 +296,7 @@
                             <tr><th scope="row"><span class="criteria-rank" data-rank="E">E</span></th><td>35未満</td><td>初期世代相当デッキ<span class="criteria-machine">三輪車</span></td></tr>
                         </tbody>
                     </table>
-                    <p class="criteria-note">マシンパワーはデッキ間の性能差を直感的にイメージするための乗り物による比喩です。</p>
+                    <p class="criteria-note">乗り物の表記はデッキ間の性能差を直感的にイメージするための比喩表現です。</p>
                     <p class="criteria-note">※評価結果はあくまでデッキパワーの目安です。実際の勝率やデッキ間の相性、プレイヤーの技量を保証するものではありません。</p>
                 </div>
             </details>
@@ -343,7 +352,7 @@
         window.pdfjsLib = pdfjsLib;
     </script>
 
-    <script src="./script.js?v=35"></script>
+    <script src="./script.js?v=37"></script>
 
 </body>
 </html>

@@ -16,6 +16,57 @@ let banlistLoaded = false;
 const DECK_STORAGE_KEY = "deck-power-checker:deck-state:v1";
 let deckWasCalculated = false;
 
+// 表示設定はデッキ本体とは独立して保存。リセットや評価計算では変更しない。
+const CARD_DETAILS_STORAGE_KEY = "deck-power-checker:show-card-details:v1";
+const CARD_FLAG_LABELS = ["", "手札誘発", "汎用カード", "オーバーパワーカード", "汎用EX"];
+
+function initializeCardDetailsPreference() {
+    const toggle = document.getElementById("show-card-details");
+    let enabled = false;
+    try {
+        enabled = localStorage.getItem(CARD_DETAILS_STORAGE_KEY) === "1";
+    } catch (error) {
+        console.warn("カード情報の表示設定を読み込めませんでした", error);
+    }
+    toggle.checked = enabled;
+    document.body.classList.toggle("show-card-details", enabled);
+    toggle.addEventListener("change", () => {
+        // CSSで表示だけを切り替える。デッキ再描画や評価のリセットは行わない。
+        document.body.classList.toggle("show-card-details", toggle.checked);
+        try {
+            localStorage.setItem(CARD_DETAILS_STORAGE_KEY, toggle.checked ? "1" : "0");
+        } catch (error) {
+            console.warn("カード情報の表示設定を保存できませんでした", error);
+        }
+    });
+}
+
+function createCardFlagLabel(card) {
+    const flag = card.evaluationFlag;
+    if (card.unknown || !Number.isInteger(flag) || flag < 1 || flag > 4) return null;
+    const label = document.createElement("span");
+    label.className = "card-evaluation-flag";
+    label.dataset.flag = String(flag);
+    label.textContent = CARD_FLAG_LABELS[flag];
+    return label;
+}
+
+function createCardScoreLabel(card) {
+    const score = document.createElement("span");
+    score.className = "card-evaluation-score";
+    if (!card.unknown && Number.isFinite(card.score)) {
+        // CSVに登録された補正前の評価点。採用枚数・デッキ補正は反映しない。
+        score.textContent = `${card.score} pt`;
+        score.title = "カード単体の基礎評価点（補正前）";
+        score.setAttribute("aria-label", `基礎評価点 ${card.score}点`);
+    } else {
+        score.textContent = "—";
+        score.title = "未評価";
+        score.setAttribute("aria-label", "未評価");
+    }
+    return score;
+}
+
 function saveDeckState() {
     const snapshotDeck = deck => deck.map(card => ({
         name: card.name,
@@ -358,9 +409,9 @@ const currentQuantity = getCardQuantity(card.name);
 button.disabled =
     !banlistLoaded || currentQuantity >= cardLimit;
 
-item.append(
-    `${card.name} `
-);
+const identity = document.createElement("span");
+identity.className = "search-card-identity";
+identity.append(`${card.name} `);
 
 
 if (limitLabel) {
@@ -372,10 +423,12 @@ if (limitLabel) {
         ? "red"
         : "darkorange";
 
-    item.appendChild(label);
+    identity.appendChild(label);
 }
 
-item.appendChild(button);
+const flagLabel = createCardFlagLabel(card);
+if (flagLabel) identity.appendChild(flagLabel);
+item.append(identity, createCardScoreLabel(card), button);
 
         results.appendChild(item);
     });
@@ -534,7 +587,13 @@ quantity.className = "deck-card-quantity";
 quantity.textContent = card.quantity;
 
 controls.append(minus, quantity, plus);
-cardRow.append(name, controls);
+
+const identity = document.createElement("div");
+identity.className = "deck-card-identity";
+identity.appendChild(name);
+const flagLabel = createCardFlagLabel(card);
+if (flagLabel) identity.appendChild(flagLabel);
+cardRow.append(identity, createCardScoreLabel(card), controls);
 item.appendChild(cardRow);
 
         // カード名の修正ボタン
@@ -2866,8 +2925,16 @@ document.getElementById("download-image-button")
     const media = window.matchMedia("(max-width: 1000px)");
     const pages = document.querySelectorAll(".mobile-tabs [data-tab]");
     const decks = document.querySelectorAll(".mobile-deck-tabs button");
+    const cardDetailsToggle = document.querySelector(".card-details-toggle");
+    const desktopDetailsSlot = document.getElementById("desktop-card-details-slot");
+    const mobileDetailsSlot = document.getElementById("mobile-card-details-slot");
     let desktopOpen = details.open;
     function syncLayout() {
+        // 同じチェックボックスを画面幅に応じて移動。選択状態やイベントは保持する。
+        const targetSlot = media.matches ? mobileDetailsSlot : desktopDetailsSlot;
+        if (cardDetailsToggle.parentElement !== targetSlot) {
+            targetSlot.appendChild(cardDetailsToggle);
+        }
         if (media.matches) {
             details.open = true;
         } else {
@@ -2899,5 +2966,6 @@ document.getElementById("download-image-button")
 })();
 
 
-// 全DOM・イベント・評価処理の準備が完了してからデッキを復元する。
+// 全DOM・イベント・評価処理の準備が完了してから設定とデッキを復元する。
+initializeCardDetailsPreference();
 initializeDeckState();
