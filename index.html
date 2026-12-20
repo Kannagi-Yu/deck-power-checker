@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>デッキパワーチェッカー</title>
-    <link rel="stylesheet" href="./style.css?v=37">
+    <link rel="stylesheet" href="./style.css?v=41">
     <style>
         /* 追加した評価内訳だけ、既存の左右整列に合わせる */
         #generic-power-result, #lock-power-result, #generic-ex-power-result {
@@ -25,7 +25,7 @@
         </div>
 
         <!-- 更新時に日付を変更してください -->
-        <p class="last-updated">最終更新日：<time datetime="2026-12-18">2026年12月18日</time></p>
+        <p class="last-updated">最終更新日：<time datetime="2026-12-19">2026年12月19日</time></p>
         <p class="header-subtitle">遊戯王マスターデュエル デッキ評価ツール</p>
         <p id="data-status">カードデータ読み込み中...</p>
     </header>
@@ -144,10 +144,22 @@
             </div>
 
             <div id="desktop-card-details-slot" class="desktop-card-details-slot">
-                <label class="card-details-toggle" for="show-card-details">
-                    <input type="checkbox" id="show-card-details">
-                    <span>カードの評価点・分類を表示する</span>
-                </label>
+                <div class="deck-display-options">
+                    <div class="regulation-controls">
+                     <label class="regulation-select-label" for="regulation-mode">
+                        <span>レギュレーション</span>
+                        <select id="regulation-mode">
+                            <option value="standard">スタンダード</option>
+                            <option value="unlimited">アンリミテッド</option>
+                        </select>
+                    </label>
+                    <button type="button" id="regulation-view-button" aria-haspopup="dialog">規制一覧</button>
+                    </div>
+                    <label class="card-details-toggle" for="show-card-details">
+                        <input type="checkbox" id="show-card-details">
+                        <span>カードの評価点・分類を表示する</span>
+                    </label>
+                </div>
             </div>
 
             <div class="deck-name-field">
@@ -202,7 +214,7 @@
     
 <div class="power-display">
 
-    <p class="power-label">DECK POWER</p>
+    <p class="power-label" id="power-label">DECK POWER</p>
 
     <p id="power-result">未計算</p>
 
@@ -213,6 +225,7 @@
         <p id="machine-name"></p>
 
         <p id="rank-result"></p>
+        <p id="historical-strength" hidden></p>
 
     </div>
 
@@ -232,10 +245,14 @@
                     <p id="result-main-count"></p>
                     <p id="result-extra-count"></p>
                     <p id="result-generic-count"></p>
+                    <div id="unlimited-verification" hidden>
+                        <p id="regulation-violation-result"></p>
+                        <p id="compliant-main-average" title="現行レギュレーションの上限を超える枚数を除き、既存のカード単位の補正を適用した平均点"></p>
+                    </div>
 
                 </section>
 
-                <section class="result-section">
+                <section class="result-section" id="score-breakdown">
 
                     <h3>評価点の内訳</h3>
 
@@ -255,7 +272,7 @@
 
             </div>
 
-            <details class="rating-criteria">
+            <details class="rating-criteria" id="rating-criteria">
                 <summary>評価基準について</summary>
                 <div class="rating-criteria-body">
                     <p>本ツールは、カード単体の性能、所属テーマの強さ、汎用カードの採用状況などからデッキパワーを数値化し、対戦相手とのデッキパワーの差を把握することを目的としています。</p>
@@ -281,6 +298,7 @@
                         <dd>幅広いデッキで強力な性能を発揮する汎用EXモンスターに対し、採用1種類につき4点、最大12点加点します。デッキ全体でそのカードと同じ所属テーマのカードを7枚以上採用している場合は、そのカードへの加点を免除します。</dd>
                     </dl>
 
+                    <div id="standard-rank-criteria">
                     <h3>評価ランク</h3>
                     <table class="criteria-rank-table">
                         <thead>
@@ -297,6 +315,11 @@
                         </tbody>
                     </table>
                     <p class="criteria-note">乗り物の表記はデッキ間の性能差を直感的にイメージするための比喩表現です。</p>
+                    </div>
+                    <div id="historical-strength-criteria" hidden>
+                        <h3>レギュレーション内の強弱基準</h3>
+                        <p id="historical-strength-criteria-text"></p>
+                    </div>
                     <p class="criteria-note">※評価結果はあくまでデッキパワーの目安です。実際の勝率やデッキ間の相性、プレイヤーの技量を保証するものではありません。</p>
                 </div>
             </details>
@@ -318,6 +341,22 @@
         </aside>
 
     </main>
+
+    <dialog id="regulation-dialog" aria-labelledby="regulation-dialog-title">
+        <div class="regulation-dialog-header">
+            <h2 id="regulation-dialog-title">レギュレーション</h2>
+            <button type="button" id="regulation-dialog-close" aria-label="閉じる">閉じる ×</button>
+        </div>
+        <div id="regulation-dialog-meta"></div>
+        <p id="regulation-list-status" role="status"></p>
+        <div id="regulation-list-controls">
+            <input id="regulation-card-search" type="search" placeholder="カード名で検索" aria-label="規制カード名で検索" autocomplete="off">
+        </div>
+        <div id="regulation-list-scroll" class="scroll-list">
+            <div id="regulation-search-results" hidden></div>
+            <div id="regulation-list"></div>
+        </div>
+    </dialog>
 
     <footer class="site-footer">
 
@@ -352,7 +391,7 @@
         window.pdfjsLib = pdfjsLib;
     </script>
 
-    <script src="./script.js?v=37"></script>
+    <script src="./script.js?v=41"></script>
 
 </body>
 </html>

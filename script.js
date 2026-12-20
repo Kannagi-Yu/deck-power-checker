@@ -1,6 +1,7 @@
 
 let cardDatabase = [];
 let cardDatabaseOrder = new Map();
+let regulationCardIndex = new Map();
 let mainDeck = [];
 let extraDeck = [];
 let themeTier = new Map();
@@ -9,7 +10,282 @@ let themeDebuff = new Map();
 let themeDebuffLoaded = false;
 let cardDatabaseLoaded = false;
 let banlist = new Map();
+let standardBanlist = new Map();
 let banlistLoaded = false;
+let regulationMode = "standard";
+let regulationLoadId = 0;
+let regulationError = "";
+let regulationCatalogError = "";
+let hasReleaseDateColumn = false;
+const regulationCache = new Map();
+const regulationCatalog = new Map([
+    ["standard", {label: "スタンダード", file: "banlist.csv"}],
+    ["unlimited", {label: "アンリミテッド", file: "banlist.csv"}]
+]);
+const REGULATION_STORAGE_KEY = "deck-power-checker:regulation-mode:v1";
+
+function getRegulation() {
+    return regulationCatalog.get(regulationMode);
+}
+
+function isHistoricalRegulation() {
+    return Boolean(getRegulation()?.cutoff);
+}
+
+function isStandardRegulation() {
+    return regulationMode === "standard";
+}
+
+// 初出日が不明なカードを、過去環境で使用可能だと誤認しない。
+function getReleaseAvailability(card) {
+    if (!isHistoricalRegulation()) return "available";
+    if (!card?.releaseDate) return "unknown";
+    return card.releaseDate > getRegulation().cutoff ? "future" : "available";
+}
+
+function evaluationDataReady() {
+    return cardDatabaseLoaded && banlistLoaded &&
+        (!isHistoricalRegulation() || hasReleaseDateColumn) &&
+        themeTierLoaded && themeDebuffLoaded;
+}
+
+// 同名で異なる種類のカードは、過去環境では当時存在する方を優先する。
+function findCardForImport(name) {
+    const candidates = cardDatabase.filter(item => normalizeSearch(item.name) === normalizeSearch(name));
+    return candidates.find(item => getReleaseAvailability(item) === "available") || candidates[0];
+}
+
+async function initializeRegulationPreference() {
+    const select = document.getElementById("regulation-mode");
+    select.disabled = true;
+    try {
+        const response = await fetch("./data/regulations.csv");
+        if (!response.ok) throw new Error("レギュレーション設定取得失敗");
+        const rows = (await response.text()).replace(/^\uFEFF/, "").trim().split(/\r?\n/).slice(1);
+        for (const row of rows) {
+            const [date, cutoff, file, period, latestPack] = row.split(",").map(value => value.trim());
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{4}-\d{2}-\d{2}$/.test(cutoff || "") ||
+                file !== "banlist_" + date + ".csv" || !/^\d+$/.test(period || "") || !latestPack) continue;
+            regulationCatalog.set(date, {label: date + "（" + period + "期）", cutoff, file, latestPack});
+            const option = document.createElement("option");
+            option.value = date;
+            option.textContent = regulationCatalog.get(date).label;
+            select.appendChild(option);
+        }
+        if (regulationCatalog.size === 2) throw new Error("過去レギュレーション設定がありません");
+    } catch (error) {
+        regulationCatalogError = "過去レギュレーション設定を読み込めませんでした。data/regulations.csv を確認してください。";
+        console.error(error);
+    }
+    try {
+        const saved = localStorage.getItem(REGULATION_STORAGE_KEY);
+        if (regulationCatalog.has(saved)) regulationMode = saved;
+    } catch (error) {
+        console.warn("レギュレーション設定を読み込めませんでした", error);
+    }
+    select.value = regulationMode;
+    updateRegulationResultUI();
+    select.disabled = false;
+    select.addEventListener("change", async () => {
+        regulationMode = regulationCatalog.has(select.value) ? select.value : "standard";
+        try {
+            localStorage.setItem(REGULATION_STORAGE_KEY, regulationMode);
+        } catch (error) {
+            console.warn("レギュレーション設定を保存できませんでした", error);
+        }
+        // デッキ・入力済みの検索ワードは保存したまま規制だけ切り替える。
+        banlistLoaded = false;
+        regulationError = "";
+        banlist = new Map();
+        commitDeckChanges();
+        searchCards();
+        await loadBanlist();
+    });
+    initializeRegulationDialog();
+}
+
+function updateRegulationResultUI() {
+    const standard = isStandardRegulation();
+    document.getElementById("power-label").textContent = "DECK POWER";
+    document.getElementById("calculate-button").textContent = "デッキパワーを計算";
+    document.getElementById("score-breakdown").hidden = false;
+    document.getElementById("result-generic-count").hidden = false;
+    document.getElementById("rating-criteria").hidden = false;
+    document.getElementById("standard-rank-criteria").hidden = !standard;
+    const historicalCriteria = document.getElementById("historical-strength-criteria");
+    historicalCriteria.hidden = !isHistoricalRegulation();
+    const config = HISTORICAL_POWER_CONFIG[regulationMode];
+    document.getElementById("historical-strength-criteria-text").textContent = config
+        ? "弱め：75 pt以下 ／ 適正：75 pt超～100 pt未満 ／ 強め：100 pt以上"
+        : "このレギュレーションの強弱基準は未設定です。ポイントのみ表示します。";
+}
+
+function initializeRegulationDialog() {
+    const dialog = document.getElementById("regulation-dialog");
+    const search = document.getElementById("regulation-card-search");
+    const trigger = document.getElementById("regulation-view-button");
+    trigger.addEventListener("click", () => {
+        search.value = "";
+        renderRegulationDialog({ resetSections: true });
+        dialog.showModal();
+    });
+    document.getElementById("regulation-dialog-close").addEventListener("click", () => dialog.close());
+    const searchNote = document.createElement("p");
+    searchNote.id = "regulation-search-note";
+    searchNote.className = "regulation-search-note";
+    searchNote.textContent = "※選択中のレギュレーションの禁止・制限・準制限カードを検索できます。旧レギュレーションでは、当時未発売のカードもカード名の完全一致で検索すると確認できます。検索結果にないことは使用可能であることを保証するものではありません。";
+    searchNote.style.fontSize = "0.85em";
+    searchNote.style.margin = "0.4em 0";
+    search.insertAdjacentElement("afterend", searchNote);
+    search.setAttribute("aria-describedby", [search.getAttribute("aria-describedby"), searchNote.id].filter(Boolean).join(" "));
+    search.addEventListener("input", renderRegulationSearch);
+    dialog.addEventListener("click", event => {
+        if (event.target !== dialog) return;
+        const r = dialog.getBoundingClientRect();
+        if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close();
+    });
+    dialog.addEventListener("close", () => trigger.focus());
+}
+
+// 規制確認画面でもカード枠の既存配色を使用する。
+const regulationLimitLabels = new Map([[0, "禁止"], [1, "制限"], [2, "準制限"]]);
+
+function getRegulationCard(name) {
+    const candidates = regulationCardIndex.get(normalizeSearch(name)) || [];
+    return candidates.find(card => getReleaseAvailability(card) === "available") || candidates[0];
+}
+
+function getRegulationEntries() {
+    const entries = [];
+    for (const [limit] of regulationLimitLabels) {
+        for (const [name, n] of banlist) {
+            if (n === limit) entries.push({ name, limit, card: getRegulationCard(name) });
+        }
+    }
+    return entries;
+}
+
+function createRegulationCardRow(entry, showLabel = false) {
+    const row = document.createElement("li");
+    row.className = "regulation-card-row";
+    if (entry.card) applyCardPalette(row, entry.card);
+    const name = document.createElement("span");
+    name.className = "regulation-card-name";
+    name.textContent = entry.name;
+    row.appendChild(name);
+    if (showLabel) {
+        const label = document.createElement("span");
+        label.className = "card-limit-label regulation-result-label";
+        label.textContent = entry.future ? "禁止（当時未実装）" : regulationLimitLabels.get(entry.limit);
+        label.dataset.limit = String(entry.limit);
+        label.style.color = entry.limit === 0 ? "red" : "darkorange";
+        row.appendChild(label);
+    }
+    return row;
+}
+
+// 検索結果は通常一覧と独立。入力しても一覧の内容・件数・開閉状態は変更しない。
+function renderRegulationSearch() {
+    const results = document.getElementById("regulation-search-results");
+    const status = document.getElementById("regulation-list-status");
+    const keyword = normalizeSearch(document.getElementById("regulation-card-search").value);
+    results.replaceChildren();
+    results.hidden = true;
+    if (!banlistLoaded || regulationError) return;
+    const entries = getRegulationEntries();
+    if (!keyword) {
+        status.textContent = entries.length + "件";
+        return;
+    }
+    status.textContent = "";
+    const matches = entries.filter(entry => normalizeSearch(entry.name).includes(keyword));
+
+    // 発売日による禁止は完全一致で明示的に探したときのみ表示する。
+    // 同名の別種カードが当時存在していれば、カード名全体を未実装とは判定しない。
+    if (isHistoricalRegulation() && hasReleaseDateColumn) {
+        const candidates = regulationCardIndex.get(keyword) || [];
+        if (candidates.length && candidates.every(card => getReleaseAvailability(card) === "future")) {
+            const [card] = candidates;
+            const existing = matches.findIndex(entry => normalizeSearch(entry.name) === keyword);
+            const futureEntry = { name: card.name, limit: 0, card, future: true };
+            if (existing >= 0) matches[existing] = futureEntry;
+            else matches.unshift(futureEntry);
+        }
+    }
+    const count = document.createElement("p");
+    count.className = "regulation-search-count";
+    count.setAttribute("role", "status");
+    count.textContent = matches.length + "件見つかりました";
+    results.appendChild(count);
+    if (matches.length) {
+        const ul = document.createElement("ul");
+        for (const entry of matches) ul.appendChild(createRegulationCardRow(entry, true));
+        results.appendChild(ul);
+    } else {
+        const empty = document.createElement("p");
+        empty.className = "regulation-search-empty";
+        empty.textContent = "該当する規制カードはありません。";
+        results.appendChild(empty);
+    }
+    results.hidden = false;
+}
+
+function renderRegulationDialog({ resetSections = false } = {}) {
+    const config = getRegulation();
+    const meta = document.getElementById("regulation-dialog-meta");
+    const list = document.getElementById("regulation-list");
+    const status = document.getElementById("regulation-list-status");
+    const controls = document.getElementById("regulation-list-controls");
+    const results = document.getElementById("regulation-search-results");
+    const expanded = new Set(resetSections ? [] : Array.from(list.children)
+        .filter(section => section.open).map(section => section.dataset.limit));
+    document.getElementById("regulation-dialog-title").textContent = config.label;
+    meta.replaceChildren();
+    list.replaceChildren();
+    results.replaceChildren();
+    results.hidden = true;
+    const addMeta = text => {
+        const p = document.createElement("p");
+        p.textContent = text;
+        meta.appendChild(p);
+    };
+    if (config.cutoff) {
+        addMeta("OCG最新弾：" + config.latestPack + " まで");
+        addMeta("カードプール終点：" + config.cutoff + "（当日含む）");
+        if (cardDatabaseLoaded && !hasReleaseDateColumn) addMeta("初出日付きの card_power.csv が必要です。");
+    } else if (regulationMode === "unlimited") {
+        addMeta("禁止・制限・準制限なし（同名カードは3枚まで）。");
+        addMeta("以下は現行スタンダードの規制一覧（参考）です。");
+    } else {
+        addMeta("現行マスターデュエルの禁止・制限・準制限カード");
+    }
+    if (regulationCatalogError) addMeta(regulationCatalogError);
+    controls.hidden = !banlistLoaded || Boolean(regulationError);
+    status.textContent = regulationError || (banlistLoaded ? "" : "規制情報を読み込み中…");
+    if (!banlistLoaded || regulationError) return;
+    const entries = getRegulationEntries();
+    for (const [limit, label] of regulationLimitLabels) {
+        const cards = entries.filter(entry => entry.limit === limit);
+        const section = document.createElement("details");
+        section.className = "regulation-category";
+        section.dataset.limit = String(limit);
+        section.open = expanded.has(String(limit));
+        const heading = document.createElement("summary");
+        heading.dataset.limit = String(limit);
+        heading.textContent = label + "カード（" + cards.length + "件）";
+        section.appendChild(heading);
+        const ul = document.createElement("ul");
+        if (!cards.length) {
+            const li = document.createElement("li");
+            li.textContent = "該当なし";
+            ul.appendChild(li);
+        }
+        for (const entry of cards) ul.appendChild(createRegulationCardRow(entry));
+        section.appendChild(ul);
+        list.appendChild(section);
+    }
+    renderRegulationSearch();
+}
 
 // 同じブラウザでページを更新・再訪しても編集中のデッキを保持する。
 // 評価点などは保存せず、復元時に最新のCSVを参照する。
@@ -70,6 +346,7 @@ function createCardScoreLabel(card) {
 function saveDeckState() {
     const snapshotDeck = deck => deck.map(card => ({
         name: card.name,
+        type: card.type,
         quantity: card.quantity,
         invalidQuantity: Boolean(card.invalidQuantity)
     }));
@@ -107,7 +384,7 @@ function restoreDeckState() {
             .map(card => ({
                 name: card.name, quantity: card.quantity,
                 invalidQuantity: Boolean(card.invalidQuantity),
-                unknown: true, type: "", score: null,
+                unknown: true, type: typeof card.type === "string" ? card.type : "", score: null,
                 handTrap: false, evaluationFlag: 0, modern: false, theme: ""
             }))
         : [];
@@ -147,7 +424,8 @@ function refreshRestoredCards() {
     const nextExtra = [];
     for (const [deck, wasExtra] of [[mainDeck, false], [extraDeck, true]]) {
         for (const saved of deck) {
-            const current = exact.get(saved.name) || normalized.get(normalizeSearch(saved.name));
+            const sameType = saved.type && cardDatabase.find(card => card.name === saved.name && card.type === saved.type);
+            const current = sameType || (isHistoricalRegulation() ? findCardForImport(saved.name) : exact.get(saved.name)) || normalized.get(normalizeSearch(saved.name));
             const target = (current ? isExtraDeckCard(current) : wasExtra) ? nextExtra : nextMain;
             const name = current ? current.name : saved.name;
             const existing = target.find(card => card.name === name);
@@ -191,7 +469,7 @@ async function initializeDeckState() {
     searchCards();
 
     // 前回評価済みだった場合のみ、現行のCSVと計算式で評価を再表示。
-    if (deckWasCalculated && cardDatabaseLoaded && banlistLoaded && themeTierLoaded && themeDebuffLoaded) {
+    if (deckWasCalculated && evaluationDataReady()) {
         const valid = getDeckCount(mainDeck) >= 40 && getDeckCount(mainDeck) <= 60 &&
             getDeckCount(extraDeck) <= 15 && getDeckErrors().length === 0 &&
             [...mainDeck, ...extraDeck].every(card => Number.isFinite(card.score));
@@ -221,18 +499,54 @@ function getRankForPower(power) {
     return RANK_CONFIG.find(item => displayedPower >= item.min);
 }
 
+// 旧レギュレーション専用の評価設定。mainWeight=null は全カード合算平均。
+const HISTORICAL_POWER_CONFIG = Object.freeze({
+    "2002-05-01": { base: 60, mainWeight: null, bonus: 0, penalty: false, extraFill: false },
+    "2004-09-01": { base: 50, mainWeight: null, bonus: 0, penalty: false, extraFill: false },
+    "2006-09-01": { base: 60, mainWeight: null, bonus: 1, penalty: false, extraFill: false },
+    "2008-09-01": { base: 59, mainWeight: 0.75, bonus: 1, penalty: false, extraFill: true },
+    "2011-03-01": { base: 60, mainWeight: 0.35, bonus: 2, penalty: true, extraFill: false },
+    "2012-09-01": { base: 62, mainWeight: 0.30, bonus: 2, penalty: true, extraFill: false },
+    "2014-04-01": { base: 62, mainWeight: 0.50, bonus: 2, penalty: true, extraFill: false }
+});
+
+function getHistoricalStrength(power) {
+    if (!HISTORICAL_POWER_CONFIG[regulationMode]) return "";
+    const displayedPower = Number(power.toFixed(2));
+    return displayedPower >= 100 ? "強め" : displayedPower > 75 ? "適正" : "弱め";
+}
+
+// 承認済みの専用バッジ。4桁だけ文字サイズ・位置を調整。
+function getSpecialRank() {
+    if (regulationMode === "unlimited") {
+        return {
+            rank: "X", name: "アンリミテッドデッキ", machine: "UFOデッキ",
+            color: "#7865A6", silhouette: "#49396F",
+            shape: '<path d="M44 88 Q60 94 76 88 L93 120 H27Z"/><path d="M33 53 Q35 27 60 25 Q85 27 87 53Z"/><ellipse cx="60" cy="61" rx="55" ry="19"/><path d="M22 70 Q60 100 98 70Z"/>' +
+                [20,40,60,80,100].map(x => '<circle cx="' + x + '" cy="62" r="3.5" fill="#7865A6"/>').join("")
+        };
+    }
+    return {
+        rank: regulationMode.slice(2,4) + regulationMode.slice(5,7),
+        name: "旧レギュレーションデッキ", machine: "レトロデッキ",
+        color: "#AC8A60", silhouette: "#705235", fontSize: 46, textY: 76,
+        shape: '<path d="M58 12 H62 V22 L76 34 H44 L58 22Z M41 38 H79 L88 49 H32Z M29 53 H91 L102 65 H18Z M9 69 H111 L103 80 H17Z M22 84 H98 L83 95 H37Z M42 99 H78 L60 111Z"/><rect x="52" y="39" width="16" height="12" rx="5" fill="#AC8A60"/><rect x="36" y="55" width="9" height="11" rx="3" fill="#AC8A60"/><rect x="75" y="55" width="9" height="11" rx="3" fill="#AC8A60"/>'
+    };
+}
+
 // 承認済みバッジを画面とPNGで共通使用。外部画像・画像生成は不使用。
 function rankBadgeSvg(info) {
     const gradient = info.rank === "SS"
         ? '<defs><linearGradient id="rank-gold-ss" x1="0%" y1="0%" x2="90%" y2="100%"><stop offset="0%" stop-color="#F1DB98"/><stop offset="45%" stop-color="#E9CA74"/><stop offset="100%" stop-color="#BC953A"/></linearGradient></defs>'
         : "";
     const background = info.rank === "SS" ? "url(#rank-gold-ss)" : info.color;
-    const fontSize = info.rank === "SS" ? 72 : 78;
+    const fontSize = info.fontSize ?? (info.rank === "SS" ? 72 : 78);
+    const textY = info.textY ?? 85;
     return '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" role="img" aria-label="ランク ' + info.rank + '">' +
         gradient +
         '<rect width="120" height="120" rx="8" fill="' + background + '"/>' +
         '<g fill="' + info.silhouette + '">' + info.shape + '</g>' +
-        '<text x="60" y="85" font-family="Arial, sans-serif" font-size="' + fontSize + '" font-weight="500" text-anchor="middle" fill="#FFFFFF">' + info.rank + '</text></svg>';
+         '<text x="60" y="' + textY + '" font-family="Arial, sans-serif" font-size="' + fontSize + '" font-weight="500" text-anchor="middle" fill="#FFFFFF">' + info.rank + '</text></svg>';
 }
 
 // 同一SVGをCanvasへ描画し、画面のバッジとPNGを一致させる。
@@ -268,6 +582,9 @@ async function loadCardData() {
             .split(/\r?\n/)
             .filter(row => row.trim() !== "");
 
+        const headers = rows[0].split(",").map(value => value.trim());
+        const releaseDateIndex = headers.indexOf("初出日");
+        hasReleaseDateColumn = releaseDateIndex >= 0;
         cardDatabase = rows.slice(1).map(row => {
             const columns = row.split(",");
 
@@ -280,10 +597,17 @@ async function loadCardData() {
                 evaluationFlag: Number(columns[3]?.trim() || 0),
                 handTrap: columns[3]?.trim() === "1",
                 theme: columns[4]?.trim() || "",
-                modern: columns[5]?.trim() === "1"
+                modern: columns[5]?.trim() === "1",
+                releaseDate: /^\d{4}-\d{2}-\d{2}$/.test(columns[releaseDateIndex]?.trim() || "") ? columns[releaseDateIndex].trim() : ""
             };
         }).filter(card => card.name !== "");
         cardDatabaseOrder = new Map(cardDatabase.map((card, index) => [card.name, index]));
+        regulationCardIndex = new Map();
+        for (const card of cardDatabase) {
+            const key = normalizeSearch(card.name);
+            if (!regulationCardIndex.has(key)) regulationCardIndex.set(key, []);
+            regulationCardIndex.get(key).push(card);
+        }
         cardDatabaseLoaded = true;
 
         status.textContent =
@@ -292,6 +616,7 @@ async function loadCardData() {
         status.style.color = "green";
 
         searchCards();
+        if (document.getElementById("regulation-dialog").open) renderRegulationDialog();
 
     } catch (error) {
         cardDatabaseLoaded = false;
@@ -382,7 +707,12 @@ function searchCards() {
     const flag = flagByKeyword.get(keyword);
     const isScoreSearch = /^\d+$/.test(keyword);
     const targetScore = isScoreSearch ? Number(keyword) : null;
+    if (isHistoricalRegulation() && !hasReleaseDateColumn) {
+        count.textContent = cardDatabaseLoaded ? "初出日付きのカードデータが必要です" : "カードデータを読み込み中…";
+        return;
+    }
     const matchedCards = cardDatabase.filter(card => {
+        if (getReleaseAvailability(card) !== "available") return false;
         if (flag !== undefined) return card.evaluationFlag === flag;
         if (isScoreSearch) return Number.isFinite(card.score) && card.score === targetScore;
         return normalizeSearch(card.name).includes(keyword);
@@ -402,8 +732,8 @@ function searchCards() {
             addCard(card);
         });
 
-  const limitLabel = getLimitLabel(card.name);
-const cardLimit = getCardLimit(card.name);
+  const limitLabel = getLimitLabel(card.name, card);
+const cardLimit = getCardLimit(card.name, card);
 const currentQuantity = getCardQuantity(card.name);
 
 button.disabled =
@@ -419,7 +749,7 @@ if (limitLabel) {
 
     label.className = "card-limit-label";
     label.textContent = `【${limitLabel}】 `;
-    label.style.color = cardLimit === 0
+    label.style.color = limitLabel === "禁止"
         ? "red"
         : "darkorange";
 
@@ -464,7 +794,7 @@ function addCard(card) {
         return;
     }
 
-    const cardLimit = getCardLimit(card.name);
+    const cardLimit = getCardLimit(card.name, card);
     const currentQuantity = getCardQuantity(card.name);
 
     // 禁止カードの判定
@@ -570,7 +900,7 @@ name.className = "deck-card-name";
             card.unknown ||
             !banlistLoaded ||
             getCardQuantity(card.name) >=
-                getCardLimit(card.name);
+                getCardLimit(card.name, card);
 
         plus.addEventListener("click", () => {
             addCard(card);
@@ -668,6 +998,7 @@ item.appendChild(cardRow);
 // デッキ全体の表示更新
 function renderDecks() {
 
+    updateRegulationResultUI();
     renderDeck(mainDeck, "main-deck");
     renderDeck(extraDeck, "extra-deck");
 
@@ -721,17 +1052,22 @@ function renderDecks() {
 
     // 評価ボタンの有効・無効を切り替える
     calculateButton.disabled =
-        !cardDatabaseLoaded || !banlistLoaded || !themeTierLoaded || !themeDebuffLoaded ||
+        !evaluationDataReady() ||
         !validDeckSize || errors.length > 0;
 
     // 評価結果の表示
     const powerResult =
         document.getElementById("power-result");
 
-    if (!validDeckSize) {
+    if (regulationError && !banlistLoaded) {
+        powerResult.textContent = regulationError;
+        powerResult.style.color = "red";
+    } else if (isHistoricalRegulation() && cardDatabaseLoaded && !hasReleaseDateColumn) {
+        powerResult.textContent = "初出日付きのカードデータが必要です。";
+        powerResult.style.color = "red";
+    } else if (!validDeckSize) {
 
-        powerResult.textContent =
-            "規定枚数になるまでデッキパワーを判定できません。";
+        powerResult.textContent = "規定枚数になるまでデッキパワーを判定できません。";
 
         powerResult.style.color = "red";
 
@@ -764,12 +1100,15 @@ document.getElementById("rank-result")
     .textContent = "";
 
 document.getElementById("machine-name").textContent = "";
+document.getElementById("historical-strength").textContent = "";
+document.getElementById("historical-strength").hidden = true;
 
 powerResult.classList.remove("calculated");
 
 
 
 // 評価結果の詳細を非表示にする
+document.getElementById("unlimited-verification").hidden = true;
 document.getElementById("power-details")
     .hidden = true;
 
@@ -824,21 +1163,53 @@ function getAverageScore(deck) {
         sum + getAdjustedCardScore(card) * card.quantity, 0) / count;
 }
 
+// 今後の禁止カード補正の検証用。総合評価の対象は変更しない。
+// 禁止は全枚数、制限・準制限は上限を超えた枚数だけを除外する。
+function getRegulationVerification(main, extra) {
+    const quantities = new Map();
+    for (const card of [...main, ...extra]) {
+        quantities.set(card.name, (quantities.get(card.name) || 0) + card.quantity);
+    }
+    let violationCount = 0;
+    for (const [name, quantity] of quantities) {
+        violationCount += Math.max(0, quantity - getStandardCardLimit(name));
+    }
+    const remaining = new Map();
+    const compliantMain = [];
+    for (const card of main) {
+        const available = remaining.has(card.name)
+            ? remaining.get(card.name) : getStandardCardLimit(card.name);
+        const quantity = Math.min(card.quantity, available);
+        remaining.set(card.name, available - quantity);
+        if (quantity > 0) compliantMain.push({ ...card, quantity });
+    }
+    const count = getDeckCount(compliantMain);
+    return {
+        violationCount,
+        mainAverage: count ? getAverageScore(compliantMain) : null
+    };
+}
+
 // 検証時と同じ計算式。加点や減点を個別に返す。
 function evaluateDeckPower(main, extra) {
     const mainCount = getDeckCount(main);
     const extraCount = getDeckCount(extra);
     const mainAverage = getAverageScore(main);
     const extraAverage = getAverageScore(extra);
-    const mainPower = extraCount === 0 ? mainAverage : mainAverage * 0.35;
-    const extraPower = extraCount === 0 ? 0 : extraAverage * 0.65;
+    const historical = HISTORICAL_POWER_CONFIG[regulationMode];
+    const mainWeight = extraCount === 0 ? 1 : historical?.mainWeight === null
+        ? mainCount / (mainCount + extraCount) : (historical?.mainWeight ?? 0.35);
+    const extraWeight = extraCount === 0 ? 0 : historical ? 1 - mainWeight : 0.65;
+    const mainPower = mainAverage * mainWeight;
+    const extraPower = extraAverage * extraWeight;
     const handTrapCount = main.reduce((sum, card) =>
         sum + (card.evaluationFlag === 1 ? card.quantity : 0), 0);
     const genericCount = main.reduce((sum, card) =>
         sum + ([1, 2].includes(card.evaluationFlag) ? card.quantity : 0), 0);
-    const handTrapBonus = handTrapCount === 0 ? -5 : 0;
-    const genericBonus = mainCount ? Math.min(15, 40 * genericCount / mainCount) : 0;
-    const themeBonus = calculateThemeBonus(main);
+    const handTrapBonus = (!historical || historical.penalty) && handTrapCount === 0 ? -5 : 0;
+    const bonusCount = historical?.bonus === 0 ? 0 : historical?.bonus === 1 ? handTrapCount : genericCount;
+    const genericBonus = mainCount ? Math.min(15, 40 * bonusCount / mainCount) : 0;
+    const themeBonus = historical ? 0 : calculateThemeBonus(main);
 
     const allCards = [...main, ...extra];
     const themeCounts = new Map();
@@ -848,20 +1219,22 @@ function evaluateDeckPower(main, extra) {
     });
     const lockCount = allCards.reduce((sum, card) =>
         sum + (card.evaluationFlag === 3 ? card.quantity : 0), 0);
-    const lockBonus = Math.min(18, 6 * lockCount);
+    const lockBonus = historical ? 0 : Math.min(18, 6 * lockCount);
     const genericExNames = new Set(extra.filter(card => {
         if (card.evaluationFlag !== 4) return false;
         const theme = normalizeTheme(card.theme);
         return !theme || (themeCounts.get(theme) || 0) < 7;
     }).map(card => card.name));
     const genericExCount = genericExNames.size;
-    const genericExBonus = Math.min(12, 4 * genericExCount);
+    const genericExBonus = historical ? 0 : Math.min(12, 4 * genericExCount);
 
-    const power = mainPower + extraPower + handTrapBonus + genericBonus
-        + themeBonus + lockBonus + genericExBonus;
+    const extraFillBonus = historical?.extraFill ? Math.min(15, extraCount) * 0.3 : 0;
+    const rawPower = mainPower + extraPower + handTrapBonus + genericBonus
+        + themeBonus + lockBonus + genericExBonus + extraFillBonus;
+    const power = historical ? rawPower * 100 / historical.base : rawPower;
     return { mainCount, extraCount, mainAverage, extraAverage, mainPower, extraPower,
         handTrapCount, genericCount, handTrapBonus, genericBonus, themeBonus,
-        lockCount, lockBonus, genericExCount, genericExBonus, power };
+        lockCount, lockBonus, genericExCount, genericExBonus, power, rawPower, mainWeight, extraWeight, extraFillBonus, historical, handTrapCountForDisplay: handTrapCount };
 }
 
 // デッキパワーの計算
@@ -885,7 +1258,7 @@ function calculateDeckPower() {
     }
 
     // データの読み込み確認
-    if (!cardDatabaseLoaded || !banlistLoaded || !themeTierLoaded || !themeDebuffLoaded) {
+    if (!evaluationDataReady()) {
         alert("評価に必要なデータが読み込まれていません");
         return;
     }
@@ -910,11 +1283,11 @@ function calculateDeckPower() {
     const {
         mainPower, extraPower, genericCount, handTrapBonus,
         genericBonus, themeBonus, lockCount, lockBonus, genericExCount,
-        genericExBonus, power
+        genericExBonus, power, rawPower, mainWeight, extraWeight, extraFillBonus, historical, handTrapCountForDisplay
     } = evaluateDeckPower(mainDeck, extraDeck);
 
     // ランク判定
-    const rankInfo = getRankForPower(power);
+    const rankInfo = isStandardRegulation() ? getRankForPower(power) : getSpecialRank();
     const rank = rankInfo.rank;
 
 // 総合評価点の表示
@@ -946,7 +1319,13 @@ rankLetter.dataset.rank = rank;
 document.getElementById("rank-result")
     .textContent = `（${rankInfo.name}）`;
 
-document.getElementById("machine-name").textContent = `${rankInfo.machine}レベル`;
+document.getElementById("machine-name").textContent = isStandardRegulation()
+    ? `${rankInfo.machine}レベル` : rankInfo.machine;
+
+const strength = getHistoricalStrength(power);
+const strengthDisplay = document.getElementById("historical-strength");
+strengthDisplay.textContent = strength;
+strengthDisplay.hidden = !strength;
 
 document.getElementById("rank-display")
     .hidden = false;
@@ -974,7 +1353,7 @@ setDetail(
     "main-power-result",
     "メインデッキ評価点",
     `${mainPower.toFixed(2)} pt` +
-    (extraCount === 0 ? "（100％）" : "（35％）")
+    (historical?.mainWeight === null ? "（合算平均への寄与）" : `（${Math.round(mainWeight * 100)}％）`)
 );
 
 // EXデッキ評価点
@@ -982,7 +1361,7 @@ setDetail(
     "extra-power-result",
     "EXデッキ評価点",
     `${extraPower.toFixed(2)} pt` +
-    (extraCount === 0 ? "（採用なし）" : "（65％）")
+    (extraCount === 0 ? "（採用なし）" : historical?.mainWeight === null ? "（合算平均への寄与）" : `（${Math.round(extraWeight * 100)}％）`)
 );
 
 // 手札誘発補正
@@ -996,7 +1375,7 @@ document.getElementById("handtrap-power-result")
     .style.color = handTrapBonus < 0 ? "red" : "";
 
 // 手札誘発・汎用カードの採用割合補正
-setDetail("generic-power-result", "手札誘発・汎用補正",
+setDetail("generic-power-result", historical?.bonus === 1 ? "手札誘発補正" : "手札誘発・汎用補正",
     `+${genericBonus.toFixed(2)} pt`);
 
 // テーマTier補正
@@ -1007,10 +1386,20 @@ setDetail(
 );
 
 // フラグ3・4補正
-setDetail("lock-power-result", "オーバーパワーカード補正",
-    `+${lockBonus.toFixed(2)} pt（${lockCount}枚）`);
-setDetail("generic-ex-power-result", "汎用EX補正",
-    `+${genericExBonus.toFixed(2)} pt（${genericExCount}種）`);
+setDetail("lock-power-result", historical ? "EX充実度補正" : "オーバーパワーカード補正",
+    historical ? `+${extraFillBonus.toFixed(2)} pt` : `+${lockBonus.toFixed(2)} pt（${lockCount}枚）`);
+setDetail("generic-ex-power-result", historical ? "100点換算" : "汎用EX補正",
+    historical ? `${rawPower.toFixed(2)} × 100 / ${historical.base}` : `+${genericExBonus.toFixed(2)} pt（${genericExCount}種）`);
+
+// 使用しない補正は非表示。レギュレーション切替時には再表示する。
+for (const [id, visible] of [
+    ["theme-power-result", !historical],
+    ["lock-power-result", !historical || historical.extraFill]
+]) {
+    const detail = document.getElementById(id);
+    detail.hidden = !visible;
+    detail.style.display = visible ? "" : "none";
+}
 
 // 総合評価点
 setDetail(
@@ -1030,7 +1419,21 @@ setDetail(
         `EXデッキ：${extraCount}枚`;
 
     document.getElementById("result-generic-count").textContent =
-        `手札誘発＋汎用：${genericCount}枚（${(genericCount / mainCount * 100).toFixed(1)}％）`;
+        historical?.bonus === 1
+            ? `手札誘発：${handTrapCountForDisplay}枚（${(handTrapCountForDisplay / mainCount * 100).toFixed(1)}％）`
+            : `手札誘発＋汎用：${genericCount}枚（${(genericCount / mainCount * 100).toFixed(1)}％）`;
+
+    // アンリミテッドの従来の検証用情報。現行規制の超過も総合評価には含む。
+    const verification = document.getElementById("unlimited-verification");
+    verification.hidden = regulationMode !== "unlimited" || Boolean(regulationError);
+    if (!verification.hidden) {
+        const stats = getRegulationVerification(mainDeck, extraDeck);
+        document.getElementById("regulation-violation-result").textContent =
+            `現行規制の超過：${stats.violationCount}枚（総合評価に含む）`;
+        document.getElementById("compliant-main-average").textContent =
+            "違反分を除くメイン平均：" +
+            (stats.mainAverage === null ? "算出不可" : `${stats.mainAverage.toFixed(2)} pt`);
+    }
 
  // 評価結果の詳細を表示
 document.getElementById("power-details")
@@ -1148,67 +1551,69 @@ function calculateThemeBonus(deck = mainDeck) {
         sum + (index === 0 ? entry.bonus : entry.bonus / 3), 0));
 }
 
-// リミットレギュレーションの読み込み
+// ファイルごとにキャッシュし、切替中の古い通信結果は無視する。
 async function loadBanlist() {
+    const requestId = ++regulationLoadId;
+    const config = getRegulation();
+    const mode = regulationMode;
+    banlistLoaded = false;
+    regulationError = "";
     try {
-        const response = await fetch("./data/banlist.csv");
-
-        if (!response.ok) {
-            throw new Error("規制情報取得失敗");
+        let list = regulationCache.get(config.file);
+        if (!list) {
+            const response = await fetch("./data/" + config.file);
+            if (!response.ok) throw new Error("規制情報取得失敗");
+            const rows = (await response.text()).replace(/^\uFEFF/, "").trim().split(/\r?\n/);
+            if (!rows[0]?.includes(",")) throw new Error("規制CSVの形式が不正です");
+            list = new Map();
+            rows.slice(1).filter(row => row.trim()).forEach(row => {
+                const [name, raw] = row.split(",").map(value => value.trim());
+                const limit = Number(raw);
+                if (!name || !raw || !Number.isInteger(limit) || limit < 0 || limit > 3) {
+                    // 現行データの既存の読み込み仕様（無効行をスキップ）を維持。
+                    if (config.file === "banlist.csv") return;
+                    throw new Error("規制CSVの行が不正です");
+                }
+                list.set(name, limit);
+            });
+            regulationCache.set(config.file, list);
         }
-
-        const csvText = await response.text();
-
-        const rows = csvText
-            .replace(/^\uFEFF/, "")
-            .trim()
-            .split(/\r?\n/)
-            .filter(row => row.trim() !== "");
-
-        banlist.clear();
-
-        rows.slice(1).forEach(row => {
-            const columns = row.split(",");
-            const name = columns[0]?.trim();
-            const limit = Number(columns[1]);
-
-            if (name && columns[1]?.trim()
-                && Number.isInteger(limit)
-                && limit >= 0 && limit <= 3) {
-                banlist.set(name, limit);
-            }
-        });
-
+        if (requestId !== regulationLoadId || mode !== regulationMode) return;
+        if (config.file === "banlist.csv") standardBanlist = list;
+        banlist = list;
         banlistLoaded = true;
-
-        console.log(
-            `規制情報読み込み成功：${banlist.size}件`
-        );
-
-        searchCards();
-        renderDecks();
-
     } catch (error) {
-        banlistLoaded = false;
+        if (requestId !== regulationLoadId || mode !== regulationMode) return;
+        banlist = new Map();
+        // アンリミテッドそのものに規制リストは不要。現行リストは参考表示のみ。
+        banlistLoaded = mode === "unlimited";
+        regulationError = mode === "unlimited"
+            ? "現行規制一覧（参考）の読み込みに失敗しました。"
+            : "規制情報の読み込みに失敗しました：" + config.file;
         console.error(error);
-        alert("規制情報の読み込みに失敗しました");
     }
+    searchCards();
+    renderDecks();
+    if (document.getElementById("regulation-dialog").open) renderRegulationDialog();
 }
 
-// カードの採用可能枚数を取得
-function getCardLimit(cardName) {
-    return banlist.get(cardName) ?? 3;
+function getStandardCardLimit(cardName) {
+    return standardBanlist.get(cardName) ?? 3;
 }
 
-// 規制状況の名称を取得
-function getLimitLabel(cardName) {
-    const limit = getCardLimit(cardName);
+function getCardLimit(cardName, card) {
+    if (regulationMode === "unlimited") return 3;
+    if (isHistoricalRegulation()) {
+        if (getReleaseAvailability(card || findCardForImport(cardName)) !== "available") return 0;
+        return banlist.get(cardName) ?? 3;
+    }
+    return getStandardCardLimit(cardName);
+}
 
-    if (limit === 0) return "禁止";
-    if (limit === 1) return "制限";
-    if (limit === 2) return "準制限";
-
-    return "";
+// アンリミテッドでも現行規制を参考表示。それ以外は選択中の規制を表示。
+function getLimitLabel(cardName, card) {
+    const limit = regulationMode === "unlimited" ? getStandardCardLimit(cardName) : getCardLimit(cardName, card);
+    return limit === 0 ? "禁止" : limit === 1 ? "制限" : limit === 2 ? "準制限" : "";
 }
 
 // 現在の採用枚数を取得
@@ -1286,10 +1691,7 @@ function importDeck() {
             ? 1
             : rawQuantity;
 
-        const card = cardDatabase.find(item =>
-            normalizeSearch(item.name) ===
-            normalizeSearch(name)
-        );
+        const card = findCardForImport(name);
 
         // 未登録カードも仮登録する
         const importedCard = card
@@ -1399,12 +1801,14 @@ function getCardErrors(card) {
         );
     }
 
-    if (!card.unknown) {
+    if (!card.unknown && banlistLoaded) {
 
-        const limit = getCardLimit(card.name);
+        const limit = getCardLimit(card.name, card);
 
         if (limit === 0) {
-            errors.push("禁止カードです");
+            const availability = getReleaseAvailability(card);
+            errors.push(availability === "future" ? "禁止カードです（この時代には未実装）"
+                : availability === "unknown" ? "使用不可（OCG初出日不明）" : "禁止カードです");
 
         } else if (getCardQuantity(card.name) > limit) {
             errors.push(
@@ -1451,10 +1855,7 @@ function editUnknownCard(deck, card) {
 
     if (correctedName === null) return;
 
-    const correctedCard = cardDatabase.find(item =>
-        normalizeSearch(item.name) ===
-        normalizeSearch(correctedName)
-    );
+    const correctedCard = findCardForImport(correctedName);
 
     if (!correctedCard) {
         alert("該当するカードが見つかりません");
@@ -2531,10 +2932,13 @@ async function downloadResultImage() {
     const power = getResultText("power-result");
 
         const rankLetter = document.getElementById("rank-letter").dataset.rank;
-        const rankInfo = RANK_CONFIG.find(item => item.rank === rankLetter);
+        const standard = isStandardRegulation();
+        const rankInfo = standard ? RANK_CONFIG.find(item => item.rank === rankLetter) : getSpecialRank();
         if (!rankInfo) throw new Error("ランクを取得できません");
         const rankName = getResultText("rank-result");
         const machineName = getResultText("machine-name");
+        const strength = getResultText("historical-strength");
+        const regulationLabel = getRegulation().label;
         const badgeImage = await loadRankBadgeImage(rankInfo);
 
         // 画像の基本設定
@@ -2552,7 +2956,7 @@ async function downloadResultImage() {
             1
         );
 
-        const recipeTop = deckName ? 670 : 610;
+        const recipeTop = 610 + (deckName ? 60 : 0);
 
         const height =
             recipeTop + 65 +
@@ -2703,7 +3107,8 @@ async function downloadResultImage() {
 
         drawLine(315 + offset);
 
-        // 評価点の内訳
+        const rightX = padding + columnWidth + columnGap;
+        // 評価点の内訳（すべてのレギュレーションで共通）。
         drawText(
             "評価点の内訳",
             padding, 345 + offset,
@@ -2720,7 +3125,7 @@ async function downloadResultImage() {
             "generic-ex-power-result"
         ];
 
-        detailIds.forEach((id, index) => {
+        detailIds.filter(id => !document.getElementById(id).hidden).forEach((id, index) => {
 
             drawFitText(
                 getResultText(id),
@@ -2732,31 +3137,34 @@ async function downloadResultImage() {
         });
 
         // デッキ構成
-        const rightX =
-            padding + columnWidth + columnGap;
-
+        const countsX = rightX;
         drawText(
             "デッキ構成",
-            rightX, 345 + offset,
+            countsX, 345 + offset,
             24, "#B5D4FF", true
         );
 
-        const countIds = [
-            "result-main-count",
-            "result-extra-count",
-            "result-generic-count"
-        ];
+        const countIds = ["result-main-count", "result-extra-count", "result-generic-count"];
 
         countIds.forEach((id, index) => {
 
             drawFitText(
                 getResultText(id),
-                rightX,
+                countsX,
                 382 + offset + index * 32,
                 columnWidth,
                 22, "#FFFFFF"
             );
         });
+
+        if (!standard) {
+            drawFitText("レギュレーション：" + regulationLabel,
+                countsX, 486 + offset, columnWidth, 22, "#D5E2F0");
+            if (strength) {
+                drawFitText("このレギュレーションでの強さ：" + strength,
+                    countsX, 524 + offset, columnWidth, 23, "#E6CDAB", true);
+            }
+        }
 
         drawLine(recipeTop);
 
@@ -2925,12 +3333,12 @@ document.getElementById("download-image-button")
     const media = window.matchMedia("(max-width: 1000px)");
     const pages = document.querySelectorAll(".mobile-tabs [data-tab]");
     const decks = document.querySelectorAll(".mobile-deck-tabs button");
-    const cardDetailsToggle = document.querySelector(".card-details-toggle");
+    const cardDetailsToggle = document.querySelector(".deck-display-options");
     const desktopDetailsSlot = document.getElementById("desktop-card-details-slot");
     const mobileDetailsSlot = document.getElementById("mobile-card-details-slot");
     let desktopOpen = details.open;
     function syncLayout() {
-        // 同じチェックボックスを画面幅に応じて移動。選択状態やイベントは保持する。
+        // 同じ設定欄を画面幅に応じて移動し、選択状態やイベントを保持する。
         const targetSlot = media.matches ? mobileDetailsSlot : desktopDetailsSlot;
         if (cardDetailsToggle.parentElement !== targetSlot) {
             targetSlot.appendChild(cardDetailsToggle);
@@ -2968,4 +3376,4 @@ document.getElementById("download-image-button")
 
 // 全DOM・イベント・評価処理の準備が完了してから設定とデッキを復元する。
 initializeCardDetailsPreference();
-initializeDeckState();
+initializeRegulationPreference().then(initializeDeckState);

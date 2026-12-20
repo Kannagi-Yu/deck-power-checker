@@ -1290,7 +1290,9 @@ input[type="file"]::file-selector-button {
 /* カード枠カラー */
 #search-results > .card-frame-colored,
 #main-deck > .card-frame-colored,
-#extra-deck > .card-frame-colored {
+#extra-deck > .card-frame-colored,
+#regulation-list .regulation-card-row.card-frame-colored,
+#regulation-search-results .regulation-card-row.card-frame-colored {
     background: var(--card-frame-background);
     color: var(--card-frame-text);
 }
@@ -1939,4 +1941,174 @@ input[type="file"]::file-selector-button {
 }
 @media (max-width: 350px) {
     .card-details-toggle { font-size: 10px; }
+}
+
+/* レギュレーションとカード詳細設定は同じ枠に配置。 */
+.deck-display-options {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    width: 100%;
+    min-width: 0;
+}
+.regulation-select-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text);
+    max-width: 100%;
+}
+#regulation-mode {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    font: inherit;
+    min-height: 28px;
+    padding: 3px 6px;
+    max-width: 100%;
+}
+#regulation-mode:focus-visible {
+    outline: 2px solid var(--highlight);
+    outline-offset: 2px;
+}
+#unlimited-verification {
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.5;
+    border-top: 1px solid var(--border);
+    margin-top: 4px;
+    padding-top: 3px;
+}
+@media (max-width: 1000px) {
+    .deck-display-options { gap: 3px; }
+    .regulation-select-label { font-size: 11px; }
+    #regulation-mode { min-height: 28px; font-size: 12px; }
+    .workspace[data-mobile-page="deck"] {
+        height: max(480px, calc(100dvh - 132px));
+    }
+}
+
+/* レギュレーション選択・閲覧：作業領域を占有しない小さな操作欄 */
+.regulation-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+    max-width: 100%;
+    min-width: 0;
+}
+.regulation-controls .regulation-select-label { min-width: 0; }
+.regulation-controls .regulation-select-label > span { flex-shrink: 0; }
+#regulation-mode { min-width: 0; }
+#regulation-view-button {
+    background: var(--surface);
+    border-color: var(--border);
+    padding: 4px 8px;
+    font-size: 12px;
+    min-height: 28px;
+    white-space: nowrap;
+}
+#regulation-view-button:hover { background: var(--accent); }
+#regulation-dialog {
+    width: min(560px, calc(100% - 24px));
+    max-height: min(700px, calc(100dvh - 32px));
+    padding: 16px;
+    margin: auto;
+    color: var(--text);
+    background: var(--panel);
+    border: 1px solid var(--highlight);
+    border-radius: 12px;
+    box-shadow: 0 12px 48px rgba(0,0,0,.4);
+    overflow: hidden;
+}
+#regulation-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+#regulation-dialog::backdrop { background: rgba(10,17,26,.74); }
+.regulation-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.regulation-dialog-header h2 { font-size: 18px; margin: 0; overflow-wrap: anywhere; }
+#regulation-dialog-close { flex-shrink: 0; background: var(--surface); min-height: 36px; }
+#regulation-dialog-meta { color: var(--text-muted); font-size: 12px; line-height: 1.6; }
+#regulation-list-status { color: var(--text-muted); font-size: 12px; }
+#regulation-list-status:empty, #regulation-dialog-meta:empty { display: none; }
+#regulation-list-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+#regulation-search-results { margin-bottom: 12px; }
+.regulation-search-count, .regulation-search-empty {
+    color: var(--text-muted);
+    font-size: 12px;
+    margin-bottom: 6px;
+}
+#regulation-search-results ul { margin: 0; padding: 0; list-style: none; }
+#regulation-dialog .regulation-card-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    padding: 6px 10px;
+    background: var(--surface);
+    border: 0;
+    border-radius: 5px;
+    margin: 4px 6px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+#regulation-search-results .regulation-card-row { margin-inline: 0; }
+.regulation-card-name { flex: 1 1 180px; min-width: 0; }
+#regulation-dialog .regulation-result-label {
+    flex-shrink: 0;
+    margin-left: auto;
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: #182333;
+    color: #FFD09A !important;
+    text-shadow: none;
+    font-size: 12px;
+}
+#regulation-dialog .regulation-result-label[data-limit="0"] { color: var(--error) !important; }
+.regulation-category {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    margin: 0 0 8px;
+}
+.regulation-category summary { padding: 10px 12px; cursor: pointer; font-weight: 700; color: #FFC178; }
+.regulation-category summary[data-limit="0"] { color: var(--error); }
+.regulation-category ul { padding: 0; margin: 0; list-style: none; }
+.regulation-category li { padding: 6px 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+@media (max-width: 1000px) {
+    #regulation-view-button { min-height: 28px; font-size: 11px; }
+    #regulation-dialog { padding: 12px; }
+    .regulation-dialog-header h2 { font-size: 16px; }
+    #regulation-card-search { font-size: 16px; }
+}
+@media (max-width: 340px) {
+    .regulation-controls { gap: 3px; }
+    .regulation-controls .regulation-select-label { gap: 4px; }
+    #regulation-view-button { padding-inline: 5px; }
+}
+/* 旧レギュレーション内での強弱（基準確定済みの年代のみ）。 */
+.power-display:has(#rank-display:not([hidden])):has(#historical-strength:not([hidden])) {
+    grid-template-rows: auto auto auto auto auto;
+}
+.result-panel .power-display:has(#historical-strength:not([hidden])) #rank-letter {
+    grid-row: 1 / 6;
+}
+.power-display #historical-strength {
+    grid-column: 1;
+    grid-row: 5;
+    justify-self: center;
+    margin: 3px 0 0;
+    padding: 2px 12px;
+    border: 1px solid #AC8A60;
+    border-radius: 5px;
+    background: #453D36;
+    color: #E6CDAB;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.4;
 }
