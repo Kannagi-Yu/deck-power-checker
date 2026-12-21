@@ -3232,7 +3232,8 @@ async function downloadResultImage() {
                 return;
             }
 
-            deck.forEach((card, index) => {
+            // 編集画面と同じカード枠の種類順・カードDB順で画像にも描画する。
+            getSortedDeck(deck).forEach((card, index) => {
 
                 const y =
                     recipeTop + 65 +
