@@ -3374,20 +3374,33 @@ document.getElementById("download-image-button")
 })();
 
 
-// 対応フォーマットをページ上部に明示する（評価処理には影響しない）。
+// 対応フォーマットをヘッダー内に明示する（評価処理には影響しない）。
 (() => {
     const notice = document.createElement("div");
     notice.id = "md-format-notice";
-    notice.style.cssText = "box-sizing:border-box;margin:8px auto 12px;padding:10px 14px;max-width:100%;text-align:center;border:1px solid #60a5fa;border-radius:8px;background:#172b45;color:#fff;line-height:1.5;";
+    const style = document.createElement("style");
+    style.textContent = `
+        #md-format-notice { box-sizing:border-box; width:100%; min-width:0; margin:8px 0 10px; padding:12px 16px; text-align:center; background:#172b45; color:#fff; border:2px solid #60a5fa; border-radius:8px; line-height:1.5; flex:0 0 100%; grid-column:1 / -1; overflow-wrap:anywhere; }
+        #md-format-notice strong { display:block; font-size:clamp(18px, 2.2vw, 26px); font-weight:800; color:#fff; }
+        #md-format-notice .md-format-detail { margin-top:4px; font-size:14px; color:#e2e8f0; }
+        @media (max-width: 600px) {
+            #md-format-notice { padding:9px 8px; margin:6px 0 8px; }
+            #md-format-notice .md-format-detail { font-size:12px; }
+        }
+    `;
+    document.head.appendChild(style);
     const heading = document.createElement("strong");
     heading.textContent = "遊戯王 マスターデュエル準拠";
-    heading.style.cssText = "display:block;font-size:1.1rem;";
     const detail = document.createElement("div");
-    detail.textContent = "OCGのみで発売されているMD未実装カードには対応していません。旧レギュレーションもMD実装カード・カード効果に準拠します。";
-    detail.style.fontSize = "0.85rem";
+    detail.className = "md-format-detail";
+    detail.textContent = "MD未実装のOCGカードは対象外です。旧レギュレーションもMD実装カード・カード効果に準拠します。";
     notice.append(heading, detail);
+    const title = document.querySelector("header h1, [role='banner'] h1, h1");
+    const header = title?.closest("header, [role='banner']") || document.querySelector("header, [role='banner']");
     const workspace = document.querySelector(".workspace");
-    if (workspace) workspace.before(notice);
+    if (header) header.appendChild(notice);
+    else if (title) title.after(notice);
+    else if (workspace) workspace.before(notice);
     else document.body.prepend(notice);
     if (!/マスターデュエル|MASTER DUEL/i.test(document.title)) {
         document.title += " | マスターデュエル準拠";
