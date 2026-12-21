@@ -3374,6 +3374,26 @@ document.getElementById("download-image-button")
 })();
 
 
+// 対応フォーマットをページ上部に明示する（評価処理には影響しない）。
+(() => {
+    const notice = document.createElement("div");
+    notice.id = "md-format-notice";
+    notice.style.cssText = "box-sizing:border-box;margin:8px auto 12px;padding:10px 14px;max-width:100%;text-align:center;border:1px solid #60a5fa;border-radius:8px;background:#172b45;color:#fff;line-height:1.5;";
+    const heading = document.createElement("strong");
+    heading.textContent = "遊戯王 マスターデュエル準拠";
+    heading.style.cssText = "display:block;font-size:1.1rem;";
+    const detail = document.createElement("div");
+    detail.textContent = "OCGのみで発売されているMD未実装カードには対応していません。旧レギュレーションもMD実装カード・カード効果に準拠します。";
+    detail.style.fontSize = "0.85rem";
+    notice.append(heading, detail);
+    const workspace = document.querySelector(".workspace");
+    if (workspace) workspace.before(notice);
+    else document.body.prepend(notice);
+    if (!/マスターデュエル|MASTER DUEL/i.test(document.title)) {
+        document.title += " | マスターデュエル準拠";
+    }
+})();
+
 // 全DOM・イベント・評価処理の準備が完了してから設定とデッキを復元する。
 initializeCardDetailsPreference();
 initializeRegulationPreference().then(initializeDeckState);
