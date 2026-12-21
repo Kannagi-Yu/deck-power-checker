@@ -4,6 +4,26 @@ let cardDatabaseOrder = new Map();
 let regulationCardIndex = new Map();
 let mainDeck = [];
 let extraDeck = [];
+// 最後に取り込みが成功した時点のカード名・採用枚数。編集内容とは独立して保存する。
+let importedDeckBaseline = null;
+
+function snapshotRecipeCards(deck) {
+    return deck.map(({name, quantity}) => ({name, quantity}));
+}
+
+function snapshotImportedDeck(main, extra) {
+    return {main: snapshotRecipeCards(main), extra: snapshotRecipeCards(extra)};
+}
+
+function restoreImportedBaseline(value) {
+    const valid = entries => Array.isArray(entries) && entries.every(card =>
+        card && typeof card.name === "string" && card.name.trim() &&
+        Number.isSafeInteger(card.quantity) && card.quantity > 0);
+    if (!value || !valid(value.main) || !valid(value.extra) ||
+        value.main.length + value.extra.length === 0) return null;
+    return snapshotImportedDeck(value.main, value.extra);
+}
+
 let themeTier = new Map();
 let themeTierLoaded = false;
 let themeDebuff = new Map();
@@ -354,6 +374,7 @@ function saveDeckState() {
         localStorage.setItem(DECK_STORAGE_KEY, JSON.stringify({
             main: snapshotDeck(mainDeck),
             extra: snapshotDeck(extraDeck),
+            importedBaseline: importedDeckBaseline,
             name: document.getElementById("deck-name").value,
             draft: document.getElementById("deck-import").value,
             search: document.getElementById("card-search").value,
@@ -390,6 +411,7 @@ function restoreDeckState() {
         : [];
     mainDeck = restoreEntries(state.main);
     extraDeck = restoreEntries(state.extra);
+    importedDeckBaseline = restoreImportedBaseline(state.importedBaseline);
     for (const [id, value] of [
         ["deck-name", state.name], ["deck-import", state.draft], ["card-search", state.search]
     ]) {
@@ -1120,6 +1142,8 @@ document.getElementById("download-image-button")
 document.getElementById("copy-recipe-button")
     .disabled = mainCount + extraCount === 0;
 
+    updateRecipeDiffButton();
+
 // コピー結果のメッセージを初期化
 document.getElementById("export-status")
     .textContent = "";
@@ -1628,25 +1652,8 @@ function getCardQuantity(cardName) {
 
 
 
-// デッキレシピの一括取り込み
-function importDeck() {
-
-    const input = document
-        .getElementById("deck-import").value.trim();
-
-    const result = document
-        .getElementById("import-result");
-
-    if (!banlistLoaded || cardDatabase.length === 0) {
-        alert("データの読み込みが完了していません");
-        return;
-    }
-
-    if (!input) {
-        alert("デッキレシピを入力してください");
-        return;
-    }
-
+// 取り込み・旧バージョンからの差分比較元の復元で同一の解析処理を使用する。
+function parseRecipeInput(input) {
     const rows = input
         .split(/\r?\n/)
         .filter(row => row.trim() !== "");
@@ -1739,6 +1746,30 @@ function importDeck() {
         }
     });
 
+    return {main: newMainDeck, extra: newExtraDeck};
+}
+
+// デッキレシピの一括取り込み
+function importDeck() {
+
+    const input = document
+        .getElementById("deck-import").value.trim();
+
+    const result = document
+        .getElementById("import-result");
+
+    if (!banlistLoaded || cardDatabase.length === 0) {
+        alert("データの読み込みが完了していません");
+        return;
+    }
+
+    if (!input) {
+        alert("デッキレシピを入力してください");
+        return;
+    }
+
+    const {main: newMainDeck, extra: newExtraDeck} = parseRecipeInput(input);
+
     if (
         newMainDeck.length === 0 &&
         newExtraDeck.length === 0
@@ -1757,6 +1788,7 @@ function importDeck() {
 
     mainDeck = newMainDeck;
     extraDeck = newExtraDeck;
+    importedDeckBaseline = snapshotImportedDeck(mainDeck, extraDeck);
 
     commitDeckChanges();
     searchCards();
@@ -2804,6 +2836,7 @@ function resetDeck() {
     // メイン・EXデッキを初期化
    mainDeck = [];
 extraDeck = [];
+importedDeckBaseline = null;
 
 // デッキ名を初期化
 document.getElementById("deck-name")
@@ -3374,38 +3407,367 @@ document.getElementById("download-image-button")
 })();
 
 
-// 対応フォーマットをヘッダー内に明示する（評価処理には影響しない）。
-(() => {
+// デッキの差分。並び順は無視し、メイン・EXをそれぞれカード名単位で比較。
+function calculateRecipeDiff(before, after) {
+    const collect = deck => {
+        const map = new Map();
+        for (const card of deck) {
+            const key = normalizeSearch(card.name);
+            const existing = map.get(key);
+            if (existing) existing.quantity += card.quantity;
+            else map.set(key, {name: card.name, quantity: card.quantity});
+        }
+        return map;
+    };
+    const oldMap = collect(before);
+    const newMap = collect(after);
+    const removed = [], added = [];
+    for (const key of new Set([...oldMap.keys(), ...newMap.keys()])) {
+        const previous = oldMap.get(key)?.quantity || 0;
+        const current = newMap.get(key)?.quantity || 0;
+        if (previous === current) continue;
+        const row = {name: (newMap.get(key) || oldMap.get(key)).name,
+            previous, current, delta: Math.abs(current - previous)};
+        (current < previous ? removed : added).push(row);
+    }
+    return {beforeCount: getDeckCount(before), afterCount: getDeckCount(after), removed, added};
+}
+
+function getRecipeDiff() {
+    if (!importedDeckBaseline) return null;
+    return [
+        {label: "メインデッキ", ...calculateRecipeDiff(importedDeckBaseline.main, mainDeck)},
+        {label: "EXデッキ", ...calculateRecipeDiff(importedDeckBaseline.extra, extraDeck)}
+    ];
+}
+
+function recipeDiffText(sections) {
+    if (!sections.some(section => section.removed.length || section.added.length)) {
+        return "取り込み時から変更はありません。";
+    }
+    return sections.map(section => [
+        `[${section.label}] ${section.beforeCount} → ${section.afterCount}枚`,
+        ...[["抜くカード", "−", section.removed], ["入れるカード", "＋", section.added]]
+            .flatMap(([label, sign, rows]) => [
+                `${label}（${rows.reduce((sum, row) => sum + row.delta, 0)}枚）`,
+                ...rows.map(row => `${sign}${row.delta}枚　${row.name}（${row.previous} → ${row.current}枚）`),
+                ...(rows.length ? [] : ["なし"])
+            ])
+    ].join("\n")).join("\n\n");
+}
+
+function updateRecipeDiffButton() {
+    const button = document.getElementById("recipe-diff-button");
+    if (!button) return;
+    const hasDraft = Boolean(document.getElementById("deck-import").value.trim()) &&
+        mainDeck.length + extraDeck.length > 0 && cardDatabaseLoaded && banlistLoaded;
+    button.disabled = !importedDeckBaseline && !hasDraft;
+    button.title = button.disabled ? "デッキレシピを取り込むと比較できます" :
+        "取り込み時からの追加・削除・採用枚数の変更を確認";
+}
+
+// 汎用ダイアログ。内容が多い場合もページ全体ではなくダイアログ内でスクロールする。
+function createCheckerDialog(id, title) {
+    const dialog = document.createElement("dialog");
+    dialog.id = id;
+    dialog.className = "checker-dialog";
+    dialog.setAttribute("aria-labelledby", id + "-title");
+    const header = document.createElement("div");
+    header.className = "checker-dialog-header";
+    const heading = document.createElement("h2");
+    heading.id = id + "-title";
+    heading.textContent = title;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "閉じる ×";
+    close.addEventListener("click", () => dialog.close());
+    header.append(heading, close);
+    const body = document.createElement("div");
+    body.className = "checker-dialog-body";
+    dialog.append(header, body);
+    document.body.appendChild(dialog);
+    return {dialog, body};
+}
+
+function initializeRecipeDiffUI() {
+    const copyRecipe = document.getElementById("copy-recipe-button");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = "recipe-diff-button";
+    button.textContent = "変更差分を表示";
+    button.disabled = true;
+    button.setAttribute("aria-haspopup", "dialog");
+    copyRecipe.after(button);
+
+    const {dialog, body} = createCheckerDialog("recipe-diff-dialog", "デッキ変更差分");
+    const actions = document.createElement("div");
+    actions.className = "checker-dialog-actions";
+    const status = document.createElement("p");
+    status.setAttribute("role", "status");
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "変更差分をコピー";
+    actions.append(copy, status);
+    dialog.append(actions);
+
+    function render() {
+        const sections = getRecipeDiff();
+        if (!sections) return;
+        body.replaceChildren();
+        status.textContent = "";
+        const changed = sections.some(section => section.removed.length || section.added.length);
+        const info = document.createElement("p");
+        info.className = "recipe-diff-intro";
+        info.textContent = changed ? "取り込み時 → 現在のデッキ（変更のあるカードのみ）" : "取り込み時から変更はありません。";
+        body.append(info);
+        for (const section of sections) {
+            const group = document.createElement("section");
+            group.className = "recipe-diff-section";
+            const title = document.createElement("h3");
+            title.textContent = `${section.label}　${section.beforeCount} → ${section.afterCount}枚`;
+            group.append(title);
+            if (!section.removed.length && !section.added.length) {
+                const empty = document.createElement("p");
+                empty.textContent = "変更なし";
+                empty.className = "recipe-diff-intro";
+                group.append(empty);
+            } else {
+                for (const [label, sign, rows, kind] of [
+                    ["抜くカード", "−", section.removed, "removed"],
+                    ["入れるカード", "＋", section.added, "added"]
+                ]) {
+                    const block = document.createElement("div");
+                    block.className = "recipe-diff-block " + kind;
+                    const heading = document.createElement("h4");
+                    heading.textContent = `${label}（${rows.reduce((sum, row) => sum + row.delta, 0)}枚）`;
+                    block.append(heading);
+                    const list = document.createElement("ul");
+                    if (!rows.length) {
+                        const empty = document.createElement("li");
+                        empty.textContent = "なし";
+                        list.append(empty);
+                    }
+                    for (const row of rows) {
+                        const item = document.createElement("li");
+                        const name = document.createElement("span");
+                        name.className = "recipe-diff-name";
+                        name.textContent = row.name;
+                        const delta = document.createElement("strong");
+                        delta.textContent = `${sign}${row.delta}枚`;
+                        const counts = document.createElement("span");
+                        counts.className = "recipe-diff-count";
+                        counts.textContent = `${row.previous} → ${row.current}枚`;
+                        item.append(name, delta, counts);
+                        list.append(item);
+                    }
+                    block.append(list);
+                    group.append(block);
+                }
+            }
+            body.append(group);
+        }
+        copy.disabled = !changed;
+        body.scrollTop = 0;
+    }
+    button.addEventListener("click", () => {
+        if (!importedDeckBaseline) {
+            // 更新前に取り込んだレシピが残っていれば、編集内容を上書きせず比較元を復元可能。
+            if (!cardDatabaseLoaded || !banlistLoaded) return;
+            const input = document.getElementById("deck-import").value.trim();
+            if (!input) return;
+            if (!confirm("取り込み時の構成がまだ保存されていません。現在の取り込み欄のテキストを比較元に設定しますか？（現在のデッキは変更しません）")) return;
+            const parsed = parseRecipeInput(input);
+            if (!parsed.main.length && !parsed.extra.length) {
+                alert("比較できるカードがありません。");
+                return;
+            }
+            importedDeckBaseline = snapshotImportedDeck(parsed.main, parsed.extra);
+            saveDeckState();
+            updateRecipeDiffButton();
+        }
+        render();
+        dialog.showModal();
+    });
+    copy.addEventListener("click", async () => {
+        const sections = getRecipeDiff();
+        if (!sections) return;
+        const text = recipeDiffText(sections);
+        try {
+            await navigator.clipboard.writeText(text);
+            status.textContent = "変更差分をコピーしました";
+        } catch (error) {
+            // 非対応ブラウザでは直接選択できるテキストを表示する。
+            let fallback = body.querySelector(".recipe-diff-fallback");
+            if (!fallback) {
+                fallback = document.createElement("textarea");
+                fallback.className = "recipe-diff-fallback";
+                fallback.readOnly = true;
+                fallback.rows = 5;
+                fallback.setAttribute("aria-label", "変更差分コピーペースト用テキスト");
+                body.append(fallback);
+            }
+            fallback.value = text;
+            fallback.focus();
+            fallback.select();
+            status.textContent = "自動コピーできませんでした。選択したテキストを手動でコピーしてください。";
+        }
+    });
+    document.getElementById("deck-import").addEventListener("input", updateRecipeDiffButton);
+}
+
+// 注意事項はヘッダーに集約。フッターの文章・リンクはそのままダイアログに移動する。
+function initializeCompactHeader() {
+    const header = document.querySelector(".site-header") || document.querySelector("header");
+    if (!header) return;
     const notice = document.createElement("div");
     notice.id = "md-format-notice";
-    const style = document.createElement("style");
-    style.textContent = `
-        #md-format-notice { box-sizing:border-box; width:100%; min-width:0; margin:8px 0 10px; padding:12px 16px; text-align:center; background:#172b45; color:#fff; border:2px solid #60a5fa; border-radius:8px; line-height:1.5; flex:0 0 100%; grid-column:1 / -1; overflow-wrap:anywhere; }
-        #md-format-notice strong { display:block; font-size:clamp(18px, 2.2vw, 26px); font-weight:800; color:#fff; }
-        #md-format-notice .md-format-detail { margin-top:4px; font-size:14px; color:#e2e8f0; }
-        @media (max-width: 600px) {
-            #md-format-notice { padding:9px 8px; margin:6px 0 8px; }
-            #md-format-notice .md-format-detail { font-size:12px; }
-        }
-    `;
-    document.head.appendChild(style);
-    const heading = document.createElement("strong");
+    notice.textContent = "遊戯王 マスターデュエル準拠";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = "header-notice-button";
+    button.textContent = "注意事項";
+    button.setAttribute("aria-haspopup", "dialog");
+    const {dialog, body} = createCheckerDialog("site-notice-dialog", "対応フォーマット・注意事項");
+    const heading = document.createElement("h3");
     heading.textContent = "遊戯王 マスターデュエル準拠";
-    const detail = document.createElement("div");
-    detail.className = "md-format-detail";
+    const detail = document.createElement("p");
     detail.textContent = "MD未実装のOCGカードは対象外です。旧レギュレーションもMD実装カード・カード効果に準拠します。";
-    notice.append(heading, detail);
-    const title = document.querySelector("header h1, [role='banner'] h1, h1");
-    const header = title?.closest("header, [role='banner']") || document.querySelector("header, [role='banner']");
-    const workspace = document.querySelector(".workspace");
-    if (header) header.appendChild(notice);
-    else if (title) title.after(notice);
-    else if (workspace) workspace.before(notice);
-    else document.body.prepend(notice);
+    body.append(heading, detail);
+    const footer = document.querySelector("footer.site-footer, .site-footer, footer");
+    if (footer) {
+        const notes = document.createElement("div");
+        notes.className = "site-footer checker-notice-content";
+        while (footer.firstChild) notes.appendChild(footer.firstChild);
+        body.append(notes);
+        footer.remove();
+    }
+    header.append(notice, button);
+    button.addEventListener("click", () => dialog.showModal());
     if (!/マスターデュエル|MASTER DUEL/i.test(document.title)) {
         document.title += " | マスターデュエル準拠";
     }
-})();
+}
+
+// 既存のHTML・style.cssは変更不要。最新版のスクリプト差し替えだけで適用する。
+function installCompactLayoutStyles() {
+    const style = document.createElement("style");
+    style.textContent = `
+        #md-format-notice {
+            box-sizing: border-box; min-width: 0; overflow-wrap: anywhere;
+            padding: 4px 10px; background: #172b45; color: #fff;
+            border: 1px solid #60a5fa; border-radius: 6px;
+            font-weight: 800; font-size: 14px; line-height: 1.35; text-align: center;
+        }
+        #header-notice-button {
+            font-size: 12px; line-height: 1.3; padding: 6px 10px;
+            background: var(--surface, #304761); border: 1px solid var(--highlight, #739acb);
+            min-height: 30px; white-space: nowrap;
+        }
+        #recipe-diff-button {
+            width: 100%; margin-top: 10px; min-height: 42px;
+        }
+        #recipe-diff-button:not(:disabled) {
+            background: var(--surface, #304761); border: 1px solid var(--highlight, #739acb);
+        }
+        #recipe-diff-button:hover:not(:disabled), #header-notice-button:hover {
+            background: var(--accent, #426d9e);
+        }
+        .checker-dialog {
+            box-sizing: border-box; width: min(620px, calc(100% - 24px));
+            max-height: calc(100vh - 28px); max-height: calc(100dvh - 28px); margin: auto;
+            padding: 14px; border: 1px solid var(--highlight, #739acb); border-radius: 12px;
+            color: var(--text, #d5e2f0); background: var(--panel, #26374d);
+            box-shadow: 0 12px 48px rgba(0,0,0,.4); overflow: hidden;
+        }
+        .checker-dialog[open] {display:flex; flex-direction:column; gap:12px;}
+        .checker-dialog::backdrop {background: rgba(10,17,26,.74);}
+        .checker-dialog-header {display:flex; justify-content:space-between; align-items:center; gap:8px; flex-shrink:0;}
+        .checker-dialog-header h2 {margin:0; font-size:18px;}
+        .checker-dialog-header button {flex-shrink:0; min-height:36px; background:var(--surface,#304761);}
+        .checker-dialog-body {min-height:0; overflow-y:auto; overscroll-behavior:contain; overflow-wrap:anywhere;}
+        .checker-dialog-actions {flex-shrink:0; display:flex; flex-direction:column; gap:4px;}
+        .checker-dialog-actions p {font-size:12px; color:var(--text-muted,#9eb2ca);}
+        .checker-dialog-actions p:empty {display:none;}
+        .checker-dialog-actions button {min-height:38px;}
+        .recipe-diff-intro {font-size:13px; color:var(--text-muted,#9eb2ca); margin-bottom:6px;}
+        .recipe-diff-section {padding:10px; margin-top:8px; border:1px solid var(--border,#405570); border-radius:8px;}
+        .recipe-diff-section h3 {margin:0 0 6px; color:white;}
+        .recipe-diff-block {margin-top:6px;}
+        .recipe-diff-block h4 {font-size:13px; margin:0 0 3px;}
+        .recipe-diff-block.removed h4,.recipe-diff-block.removed strong {color:var(--error,#ff8b8b);}
+        .recipe-diff-block.added h4,.recipe-diff-block.added strong {color:var(--success,#80c5aa);}
+        .recipe-diff-block ul {list-style:none; padding:0; margin:0;}
+        .recipe-diff-block li {
+            display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:baseline;
+            gap:6px; padding:5px 0; border-top:1px solid var(--border,#405570);
+        }
+        .recipe-diff-name {min-width:0; overflow-wrap:anywhere;}
+        .recipe-diff-count {font-size:12px; color:var(--text-muted,#9eb2ca); white-space:nowrap;}
+        .recipe-diff-block strong {white-space:nowrap;}
+        .recipe-diff-fallback {width:100%; margin-top:8px;}
+        #site-notice-dialog .checker-notice-content {
+            padding:12px 0 0; margin-top:12px; font-size:13px;
+            text-align:left; line-height:1.7;
+        }
+        #site-notice-dialog .checker-notice-content p + p {margin-top:8px;}
+        @media (min-width:1001px) {
+            html {height:100%; overflow:hidden;}
+            body {
+                height:100vh; height:100dvh; min-height:0; overflow:hidden;
+                display:flex; flex-direction:column;
+            }
+            .site-header {
+                flex:0 0 auto; display:grid; grid-template-columns:minmax(0,1fr) auto auto;
+                gap:3px 12px; padding:8px 24px; align-items:center;
+            }
+            .site-header .header-title {grid-column:1; grid-row:1;}
+            .site-header .header-title h1 {font-size:clamp(20px,2.2vw,28px); line-height:1.2;}
+            .site-header #md-format-notice {grid-column:2; grid-row:1;}
+            .site-header #header-notice-button {grid-column:3; grid-row:1; justify-self:end;}
+            .site-header .header-subtitle {grid-column:1; grid-row:2; margin:0; font-size:12px;}
+            .site-header > .last-updated {grid-column:2 / -1; grid-row:2; margin:0; font-size:11px;}
+            .site-header #data-status {grid-column:1 / -1; grid-row:3; margin:0;}
+            .workspace {
+                flex:1 1 0; width:100%; min-height:0; height:auto;
+                grid-template-rows:minmax(0,1fr); align-items:stretch;
+                padding:10px 16px; gap:12px; overflow:hidden;
+            }
+            .workspace > .panel, .workspace > .import-panel:has(.import-collapse:not([open])) {
+                height:100%; min-height:0; max-height:none;
+                overflow-y:auto; overflow-x:hidden; overscroll-behavior-y:contain;
+                scrollbar-width:thin;
+            }
+            .workspace > .deck-panel .deck-section {min-height:86px;}
+            .workspace > .import-panel:has(.import-collapse:not([open])) > .panel-section:not(.import-collapse) {min-height:150px;}
+            .workspace > .result-panel {position:static;}
+            .result-panel #recipe-diff-button {margin-top:4px; min-height:32px; padding:5px 8px;}
+        }
+        @media (min-width:1200px) {
+            .result-panel #export-buttons {
+                display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:4px 6px;
+            }
+            .result-panel #export-buttons > #download-image-button,
+            .result-panel #export-buttons > #export-status {grid-column:1 / -1;}
+            .result-panel #export-buttons > button {margin-top:0;}
+        }
+        @media (max-width:1000px) {
+            .site-header {padding:5px 10px; gap:3px 6px;}
+            .site-header #md-format-notice {grid-column:1; grid-row:4; font-size:clamp(11px,3.4vw,14px);}
+            .site-header #header-notice-button {grid-column:2; grid-row:4; padding:5px 8px; min-height:28px;}
+            .site-header #data-status {margin:0;}
+            #recipe-diff-dialog .recipe-diff-section {padding:8px;}
+        }
+        @media (max-width:360px) {
+            .recipe-diff-block li {grid-template-columns:minmax(0,1fr) auto; gap:2px 6px;}
+            .recipe-diff-count {grid-column:2; font-size:11px;}
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+installCompactLayoutStyles();
+initializeCompactHeader();
+initializeRecipeDiffUI();
 
 // 全DOM・イベント・評価処理の準備が完了してから設定とデッキを復元する。
 initializeCardDetailsPreference();
