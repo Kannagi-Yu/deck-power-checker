@@ -1750,7 +1750,7 @@ function parseRecipeInput(input) {
 }
 
 // デッキレシピの一括取り込み
-function importDeck() {
+async function importDeck() {
 
     const input = document
         .getElementById("deck-import").value.trim();
@@ -1758,13 +1758,18 @@ function importDeck() {
     const result = document
         .getElementById("import-result");
 
+    function showImportError(message) {
+        result.textContent = message;
+        result.style.color = "red";
+    }
+
     if (!banlistLoaded || cardDatabase.length === 0) {
-        alert("データの読み込みが完了していません");
+        showImportError("データの読み込みが完了していません");
         return;
     }
 
     if (!input) {
-        alert("デッキレシピを入力してください");
+        showImportError("デッキレシピを入力してください");
         return;
     }
 
@@ -1774,16 +1779,20 @@ function importDeck() {
         newMainDeck.length === 0 &&
         newExtraDeck.length === 0
     ) {
-        alert("取り込めるカードがありません");
+        showImportError("取り込めるカードがありません");
         return;
     }
 
     // 既存デッキの上書き確認
     if (mainDeck.length > 0 || extraDeck.length > 0) {
 
-        if (!confirm("現在のデッキを上書きしますか？")) {
-            return;
-        }
+        if (!await showCheckerModal({
+            title: "デッキの上書き",
+            message: "現在のデッキを取り込みレシピで上書きしますか？",
+            confirmLabel: "上書きする",
+            cancelLabel: "キャンセル",
+            destructive: true
+        })) return;
     }
 
     mainDeck = newMainDeck;
@@ -2625,13 +2634,55 @@ function rankImageVisualName(query,candidates,visual=null,size=15) {
     return best;
 }
 
+// 同じ接尾語を持ち、文字形状の自動照合だけでは取り違えられるカード。
+const IMAGE_NAME_REVIEW_GROUPS = [
+    ["奇跡の魔導剣士", "覚醒の魔導剣士"]
+];
+
+function getImageNameReviewGroup(names) {
+    const keys = new Set(names.filter(Boolean).map(imageOcrNameKey));
+    return IMAGE_NAME_REVIEW_GROUPS.find(group => group.some(name => keys.has(imageOcrNameKey(name)))) || null;
+}
+
+function shouldRunImageNameOCR(visual) {
+    const [first,second] = visual || [];
+    // 類似名グループは形状照合の距離・順位差が十分でも必ずOCRで再確認。
+    return !first || first.distance>.205 || (second && second.distance-first.distance<.025) ||
+        Boolean(getImageNameReviewGroup((visual || []).map(candidate => candidate.name)));
+}
+
 function chooseImageName(raw,visual,match,category) {
     const ocr=match(raw?.text||"",category);
-    if(!visual?.length)return {...ocr,lowConfidence:!ocr.known||Number(raw?.confidence||0)<65};
+    const confidence=Number(raw?.confidence||0);
+    const visualFirst=visual?.[0];
+    const group=getImageNameReviewGroup([ocr.known ? ocr.name : "", visualFirst?.name]);
+    if(group) {
+        // 似た名前は二重照合。片方の結果だけで別カードを自動確定しない。
+        const validGroup=group.filter(name=>match(name,category).known);
+        const ocrInGroup=ocr.known&&validGroup.includes(ocr.name);
+        const agreed=ocrInGroup&&visualFirst?.name===ocr.name;
+        if(agreed) {
+            return {...ocr,lowConfidence:confidence<65,suggestions:confidence<65?validGroup:[],source:"ocr"};
+        }
+        // 不一致、文字が読めない場合、または形状照合が利用できない場合は候補選択へ。
+        // それぞれのカード名を正しく保持し、どちらかへ一律に置き換えない。
+        const suggestions=[...new Set([
+            ...(ocr.known?[ocr.name]:[]),...validGroup,
+            ...(visualFirst&&visualFirst.distance<=.235?[visualFirst.name]:[])
+        ])].filter(name=>match(name,category).known);
+        return {name:"",known:false,lowConfidence:true,suggestions,requiresChoice:true,
+            source:"review",original:raw?.text||""};
+    }
+    if(!visual?.length)return {...ocr,lowConfidence:!ocr.known||confidence<65};
     const first=visual[0],second=visual[1],gap=second?second.distance-first.distance:1;
     const close=visual.filter(c=>c.distance-first.distance<=.06);
     const suggestions=visual.map(c=>c.name);
     const ocrKey=imageOcrNameKey(raw?.text||"");
+    // 高信頼度・正式名完全一致のOCRを、形状照合の別カードで上書きしない。
+    if(ocr.known && confidence>=65) {
+        const same=ocr.name===first.name;
+        return {...ocr,lowConfidence:!same,suggestions:same?[]:suggestions,source:"ocr"};
+    }
     if(ocr.known && close.some(c=>c.key===imageOcrNameKey(ocr.name))){
         // 辞書の一致と画像の候補が整合していれば、直接一致を優先。
         const same=ocr.name===first.name;
@@ -2655,6 +2706,7 @@ function formatImageOcrRecipe(layout, matches, counts) {
     const labels={monster:"モンスター",spell:"魔法",trap:"罠",extra:"EX"};
     let unrecognized=0, unknownQuantity=0, uncertain=0, visualCorrected=0;
     const warnings=[];
+    const reviewChoices=[];
     const recipe={main:[],extra:[]};
     const sums={main:0,extra:0};
     all.forEach((r,i)=>{
@@ -2663,12 +2715,20 @@ function formatImageOcrRecipe(layout, matches, counts) {
         const quantity=/^[1-3]$/.test(count)?Number(count):"不明";
         const name=m.name || `名称不明_${labels[r.category]}_${r.row}`;
         const section=r.category==="extra"?"extra":"main";
-        recipe[section].push(`${name.replace(/[\r\n,]/g," ")},${quantity}`);
+        const line=`${name.replace(/[\r\n,]/g," ")},${quantity}`;
+        recipe[section].push(line);
+        if(m.requiresChoice && m.suggestions.length) {
+            const lineIndex=section==="main"?recipe.main.length:layout.main.length+1+recipe.extra.length;
+            reviewChoices.push({lineIndex,expectedLine:line,quantity,label:`${labels[r.category]}${r.row}行目`,
+                suggestions:m.suggestions,original:m.original||""});
+        }
         if(typeof quantity==="number") sums[section]+=quantity;
         else unknownQuantity++;
         if(!m.known) {
             unrecognized++;
-            warnings.push(`${labels[r.category]}${r.row}行目：${name}${m.suggestions.length ? " ／候補："+m.suggestions.join("、") : ""}`);
+            if(!m.requiresChoice || !m.suggestions.length) {
+                warnings.push(`${labels[r.category]}${r.row}行目：${name}${m.suggestions.length ? " ／候補："+m.suggestions.join("、") : ""}`);
+            }
         }
         if(quantity==="不明") warnings.push(`${labels[r.category]}${r.row}行目：枚数を確認してください。`);
         if(m.source==="visual") visualCorrected++;
@@ -2680,7 +2740,16 @@ function formatImageOcrRecipe(layout, matches, counts) {
     const totalResults=counts.slice(all.length).map(c=>/^\d{1,2}$/.test(c?.text || "")?Number(c.text):null);
     const totalsMatch=totalResults.length===2 && totalResults.every(n=>n!==null) && totalResults[0]===sums.main && totalResults[1]===sums.extra;
     return {text:["[メインデッキ]",...recipe.main,"[EXデッキ]",...recipe.extra].join("\n"),sums,
-        unrecognized,unknownQuantity,uncertain,visualCorrected,totalsMatch,expected:totalResults,warnings};
+        unrecognized,unknownQuantity,uncertain,visualCorrected,totalsMatch,expected:totalResults,warnings,reviewChoices};
+}
+
+// 未確定行を利用者が選択した正式名に置換。すでに手動編集された行は上書きしない。
+function replaceImageReviewLine(text,review,name) {
+    if(!review.suggestions.includes(name))return null;
+    const lines=text.split(/\r?\n/);
+    if(lines[review.lineIndex]!==review.expectedLine)return null;
+    lines[review.lineIndex]=`${name},${review.quantity}`;
+    return lines.join("\n");
 }
 
 async function readDeckImage() {
@@ -2726,10 +2795,8 @@ async function readDeckImage() {
             visualUnavailable=true;
             console.warn("文字形状照合を利用できないためOCRへ切り替えます",error);
         }
-        const ocrRows=all.map((row,i)=>({...row,originalIndex:i})).filter(row=>{
-            const [first,second]=visualRanks[row.originalIndex];
-            return !first || first.distance>.205 || (second && second.distance-first.distance<.025);
-        });
+        const ocrRows=all.map((row,i)=>({...row,originalIndex:i})).filter(row=>
+            shouldRunImageNameOCR(visualRanks[row.originalIndex]));
         status.textContent="OCRの準備中（初回は読み込みに時間がかかります）...";
         const engine=await loadOcrLibrary();
         let done=0;
@@ -2789,15 +2856,22 @@ async function readDeckImage() {
         const result=formatImageOcrRecipe(layout,matches,recognition.counts);
         document.getElementById("deck-import").value=result.text;
         saveDeckState();
-        status.textContent=`画像抽出完了：メイン${result.sums.main}枚 / EX${result.sums.extra}枚（未確定の枚数を除く）`;
-        const problems=result.unrecognized||result.unknownQuantity||result.uncertain||!result.totalsMatch||visualUnavailable;
-        if(problems) {
-            status.style.color=result.unrecognized||result.unknownQuantity||!result.totalsMatch||visualUnavailable?"var(--error)":"#FFD09A";
-            status.textContent+=`／未認識${result.unrecognized}件・候補要確認${result.uncertain}件・枚数要確認${result.unknownQuantity}件。読み取り結果を確認してください。`;
-        } else {
-            status.style.color="green";
-            status.textContent+="（合計枚数一致。カード名も必ず確認してください）";
+        updateRecipeDiffButton();
+        let resolvedReviewCount=0;
+        function updateImageResultStatus() {
+            const unrecognized=result.unrecognized-resolvedReviewCount;
+            const problems=unrecognized||result.unknownQuantity||result.uncertain||!result.totalsMatch||visualUnavailable;
+            status.textContent=`画像抽出完了：メイン${result.sums.main}枚 / EX${result.sums.extra}枚（未確定の枚数を除く）`;
+            if(problems) {
+                status.style.color=unrecognized||result.unknownQuantity||!result.totalsMatch||visualUnavailable?"var(--error)":"#FFD09A";
+                status.textContent+=`／未認識${unrecognized}件・候補要確認${result.uncertain}件・枚数要確認${result.unknownQuantity}件。読み取り結果を確認してください。`;
+            } else {
+                status.style.color="green";
+                status.textContent+="（合計枚数一致。カード名も必ず確認してください）";
+            }
+            return Boolean(problems);
         }
+        const problems=updateImageResultStatus();
         const report=[`画像の合計欄：メイン${result.expected[0]??"不明"}枚 / EX${result.expected[1]??"不明"}枚`, `カード名の文字形状による補完：${result.visualCorrected}件（元画像と必ず照合してください）`];
         if(visualUnavailable) report.push("文字形状照合用フォントを読み込めませんでした。assets/deck-match.woff が正しい場所にあるか確認してください。");
         if(!result.totalsMatch) report.push("合計欄と抽出した枚数が一致しない、または合計欄を認識できませんでした。");
@@ -2807,6 +2881,45 @@ async function readDeckImage() {
             const item=document.createElement("li");
             item.textContent=line; noteList.appendChild(item);
         });
+        for(const review of result.reviewChoices) {
+            const item=document.createElement("li");
+            const label=document.createElement("p");
+            label.textContent=`${review.label}：似たカード名のため要確認。元画像と照合して選択してください。`;
+            item.append(label);
+            if(review.original) {
+                const recognized=document.createElement("p");
+                recognized.textContent="OCR読み取り： "+review.original;
+                item.append(recognized);
+            }
+            const actions=document.createElement("div");
+            actions.className="image-review-actions";
+            const message=document.createElement("p");
+            message.setAttribute("role","status");
+            for(const name of review.suggestions) {
+                const candidate=document.createElement("button");
+                candidate.type="button";
+                const card=findCardForImport(name);
+                candidate.textContent=card?.type?`${name}（${card.type}）`:name;
+                candidate.addEventListener("click",()=>{
+                    const field=document.getElementById("deck-import");
+                    const updated=replaceImageReviewLine(field.value,review,name);
+                    if(updated===null) {
+                        message.textContent="取り込み欄の該当行が変更されています。テキスト欄で確認してください。";
+                        return;
+                    }
+                    field.value=updated;
+                    saveDeckState();
+                    updateRecipeDiffButton();
+                    resolvedReviewCount++;
+                    updateImageResultStatus();
+                    actions.remove();
+                    message.textContent="選択済み： "+name;
+                });
+                actions.append(candidate);
+            }
+            item.append(actions,message);
+            noteList.append(item);
+        }
         notes.hidden=false; notes.open=Boolean(problems);
         progress.value=100;
     } catch(error) {
@@ -2823,15 +2936,24 @@ async function readDeckImage() {
 document.getElementById("image-import-button").addEventListener("click",readDeckImage);
 
 // デッキの一括リセット
-function resetDeck() {
-    if (imageImportBusy || pdfImportBusy) { alert("読み込み完了後にリセットしてください"); return; }
-
-    // リセット前の確認
-    if (!confirm(
-        "現在のデッキと評価結果をすべてリセットしますか？"
-    )) {
+async function resetDeck() {
+    if (imageImportBusy || pdfImportBusy) {
+        await showCheckerModal({
+            title: "読み込み中",
+            message: "読み込み完了後にリセットしてください",
+            confirmLabel: "閉じる"
+        });
         return;
     }
+
+    // リセット前の確認。アプリ内ブラウザで抑止される標準confirmは使わない。
+    if (!await showCheckerModal({
+        title: "デッキのリセット",
+        message: "現在のデッキと評価結果をすべてリセットしますか？",
+        confirmLabel: "リセットする",
+        cancelLabel: "キャンセル",
+        destructive: true
+    })) return;
 
     // メイン・EXデッキを初期化
    mainDeck = [];
@@ -3570,16 +3692,25 @@ function initializeRecipeDiffUI() {
         copy.disabled = !changed;
         body.scrollTop = 0;
     }
-    button.addEventListener("click", () => {
+    button.addEventListener("click", async () => {
         if (!importedDeckBaseline) {
             // 更新前に取り込んだレシピが残っていれば、編集内容を上書きせず比較元を復元可能。
             if (!cardDatabaseLoaded || !banlistLoaded) return;
             const input = document.getElementById("deck-import").value.trim();
             if (!input) return;
-            if (!confirm("取り込み時の構成がまだ保存されていません。現在の取り込み欄のテキストを比較元に設定しますか？（現在のデッキは変更しません）")) return;
+            if (!await showCheckerModal({
+                title: "比較元の設定",
+                message: "取り込み時の構成がまだ保存されていません。現在の取り込み欄のテキストを比較元に設定しますか？（現在のデッキは変更しません）",
+                confirmLabel: "設定する",
+                cancelLabel: "キャンセル"
+            })) return;
             const parsed = parseRecipeInput(input);
             if (!parsed.main.length && !parsed.extra.length) {
-                alert("比較できるカードがありません。");
+                await showCheckerModal({
+                    title: "比較できるカードがありません",
+                    message: "取り込み欄のテキストをご確認ください。",
+                    confirmLabel: "閉じる"
+                });
                 return;
             }
             importedDeckBaseline = snapshotImportedDeck(parsed.main, parsed.extra);
@@ -3614,6 +3745,119 @@ function initializeRecipeDiffUI() {
         }
     });
     document.getElementById("deck-import").addEventListener("input", updateRecipeDiffButton);
+}
+
+// Xなどのアプリ内ブラウザでも使える、ページ内の確認・案内UI。
+// window.confirm()/alert()やHTMLDialogElement.showModal()には依存しない。
+let checkerModalActive = false;
+
+function showCheckerModal({title, message = "", content = null, confirmLabel = "OK", cancelLabel = null, destructive = false}) {
+    if (checkerModalActive) return Promise.resolve(false);
+    checkerModalActive = true;
+    const previousFocus = document.activeElement;
+    return new Promise(resolve => {
+        const overlay = document.createElement("div");
+        overlay.className = "checker-modal-overlay";
+        const panel = document.createElement("section");
+        panel.className = "checker-modal-card";
+        panel.setAttribute("role", cancelLabel ? "alertdialog" : "dialog");
+        panel.setAttribute("aria-modal", "true");
+        panel.setAttribute("aria-labelledby", "checker-modal-title");
+        panel.setAttribute("aria-describedby", "checker-modal-content");
+
+        const heading = document.createElement("h2");
+        heading.id = "checker-modal-title";
+        heading.textContent = title;
+        const body = document.createElement("div");
+        body.id = "checker-modal-content";
+        body.className = "checker-modal-content";
+        if (message) {
+            const paragraph = document.createElement("p");
+            paragraph.textContent = message;
+            body.append(paragraph);
+        }
+        if (content) body.append(content);
+        const actions = document.createElement("div");
+        actions.className = "checker-modal-actions";
+        let cancelButton = null;
+        if (cancelLabel) {
+            cancelButton = document.createElement("button");
+            cancelButton.type = "button";
+            cancelButton.textContent = cancelLabel;
+            cancelButton.className = "checker-modal-cancel";
+            cancelButton.addEventListener("click", () => finish(false));
+            actions.append(cancelButton);
+        }
+        const ok = document.createElement("button");
+        ok.type = "button";
+        ok.textContent = confirmLabel;
+        ok.className = destructive ? "checker-modal-confirm destructive" : "checker-modal-confirm";
+        ok.addEventListener("click", () => finish(true));
+        actions.append(ok);
+        panel.append(heading, body, actions);
+        overlay.append(panel);
+
+        const buttons = cancelButton ? [cancelButton, ok] : [ok];
+        let finished = false;
+        function onKeyDown(event) {
+            if (event.key === "Escape") {
+                event.preventDefault();
+                finish(false);
+            } else if (event.key === "Tab") {
+                const index = buttons.indexOf(document.activeElement);
+                const next = event.shiftKey
+                    ? (index <= 0 ? buttons.length - 1 : index - 1)
+                    : (index < 0 ? 0 : (index + 1) % buttons.length);
+                event.preventDefault();
+                buttons[next].focus();
+            }
+        }
+        function focusWithoutScroll(element) {
+            if (!element || typeof element.focus !== "function") return;
+            try { element.focus({preventScroll:true}); }
+            catch (error) { element.focus(); }
+        }
+        function finish(accepted) {
+            if (finished) return;
+            finished = true;
+            document.removeEventListener("keydown", onKeyDown, true);
+            overlay.remove();
+            document.documentElement.classList.remove("checker-modal-open");
+            checkerModalActive = false;
+            if (previousFocus && previousFocus.isConnected) focusWithoutScroll(previousFocus);
+            resolve(accepted);
+        }
+        overlay.addEventListener("click", event => {
+            if (event.target === overlay) finish(false);
+        });
+        document.body.append(overlay);
+        document.documentElement.classList.add("checker-modal-open");
+        document.addEventListener("keydown", onKeyDown, true);
+        // 破壊的操作ではキャンセル側を初期フォーカスとする。
+        focusWithoutScroll(cancelButton || ok);
+    });
+}
+
+// スマホでは長い検索説明を非表示にして、必要な時だけ同じ説明を開く。
+function initializeMobileSearchGuide() {
+    const guide = document.getElementById("search-guide");
+    if (!guide) return;
+    const button = document.createElement("button");
+    button.id = "mobile-search-guide-button";
+    button.type = "button";
+    button.textContent = "検索方法";
+    button.setAttribute("aria-haspopup", "dialog");
+    guide.before(button);
+    button.addEventListener("click", () => {
+        const explanation = guide.cloneNode(true);
+        explanation.removeAttribute("id");
+        explanation.className = "checker-search-explanation";
+        showCheckerModal({
+            title: "カード検索の方法",
+            content: explanation,
+            confirmLabel: "閉じる"
+        });
+    });
 }
 
 // 注意事項はヘッダーに集約。フッターの文章・リンクはそのままダイアログに移動する。
@@ -3653,6 +3897,39 @@ function initializeCompactHeader() {
 function installCompactLayoutStyles() {
     const style = document.createElement("style");
     style.textContent = `
+        /* スマートフォン用の検索案内、およびWebView対応のページ内確認。 */
+        #mobile-search-guide-button {display:none;}
+        .image-review-actions {display:flex; flex-wrap:wrap; gap:6px; margin:5px 0;}
+        .image-review-actions button {min-height:36px; padding:6px 8px; font-size:12px; text-align:left;}
+        html.checker-modal-open, html.checker-modal-open body {overflow:hidden;}
+        .checker-modal-overlay {
+            position:fixed; inset:0; z-index:2147483000;
+            display:flex; align-items:center; justify-content:center;
+            padding:14px; background:rgba(10,17,26,.78);
+            overscroll-behavior:contain;
+        }
+        .checker-modal-card {
+            box-sizing:border-box; width:min(420px,100%); min-width:0;
+            max-height:calc(100vh - 28px); max-height:calc(100dvh - 28px);
+            display:flex; flex-direction:column; gap:14px;
+            padding:16px; border:1px solid var(--highlight,#739acb);
+            border-radius:12px; color:var(--text,#d5e2f0); background:var(--panel,#26374d);
+            box-shadow:0 12px 48px rgba(0,0,0,.4); overflow:hidden;
+        }
+        .checker-modal-card h2 {margin:0; font-size:18px; flex-shrink:0;}
+        .checker-modal-content {font-size:14px; line-height:1.6; overflow-wrap:anywhere; min-height:0; overflow-y:auto; overscroll-behavior:contain;}
+        .checker-search-explanation {margin:0;}
+        .checker-search-explanation span {display:block;}
+        .checker-search-explanation span + span {margin-top:8px;}
+        .checker-modal-actions {display:flex; gap:8px; flex-shrink:0;}
+        .checker-modal-actions button {
+            flex:1 1 0; min-width:0; padding:9px 8px; min-height:44px;
+            font-size:14px; line-height:1.4;
+        }
+        .checker-modal-cancel {background:var(--surface,#304761); border:1px solid var(--border,#405570);}
+        .checker-modal-confirm {background:var(--accent,#426d9e);}
+        .checker-modal-confirm.destructive {background:#aa3e43; color:#fff;}
+        .checker-modal-confirm.destructive:hover:not(:disabled) {background:#bd5055;}
         #md-format-notice {
             box-sizing: border-box; min-width: 0; overflow-wrap: anywhere;
             padding: 4px 10px; background: #172b45; color: #fff;
@@ -3757,6 +4034,23 @@ function installCompactLayoutStyles() {
             .site-header #header-notice-button {grid-column:2; grid-row:4; padding:5px 8px; min-height:28px;}
             .site-header #data-status {margin:0;}
             #recipe-diff-dialog .recipe-diff-section {padding:8px;}
+            /* PCの検索説明はそのまま、スマホだけ専用ボタンに置き換える。 */
+            #search-guide {display:none;}
+            #mobile-search-guide-button {
+                display:block; grid-column:3; grid-row:1; align-self:center;
+                padding:3px 7px; min-height:26px; font-size:11px; line-height:1.25;
+                white-space:nowrap; background:var(--surface,#304761); border:1px solid var(--border,#405570);
+            }
+            .workspace[data-mobile-page="deck"] {
+                grid-template-rows:minmax(210px,38fr) minmax(0,62fr);
+            }
+            .workspace[data-mobile-page="deck"] #tab-import > section {
+                grid-template-columns:minmax(0,1fr) auto auto;
+                grid-template-rows:auto auto minmax(0,1fr);
+            }
+            #search-count {max-width:120px; overflow-wrap:anywhere; line-height:1.25;}
+            #card-search {grid-column:1 / -1; grid-row:2;}
+            #search-results {grid-column:1 / -1; grid-row:3; min-height:0; max-height:none; overflow-y:auto;}
         }
         @media (max-width:360px) {
             .recipe-diff-block li {grid-template-columns:minmax(0,1fr) auto; gap:2px 6px;}
@@ -3768,6 +4062,7 @@ function installCompactLayoutStyles() {
 
 installCompactLayoutStyles();
 initializeCompactHeader();
+initializeMobileSearchGuide();
 initializeRecipeDiffUI();
 
 // 全DOM・イベント・評価処理の準備が完了してから設定とデッキを復元する。
