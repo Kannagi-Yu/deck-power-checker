@@ -2459,23 +2459,42 @@ function createImageCardMatcher(database) {
         if(!buckets.has(cat)) buckets.set(cat,[]);
         buckets.get(cat).push({name:card.name,key:imageOcrNameKey(card.name)});
     });
-    return function match(raw, category) {
-        const key=imageOcrNameKey(raw);
-        if (!key) return {name:"",known:false,suggestions:[]};
-        const candidates=buckets.get(category)||[];
-        const exact=candidates.filter(c=>c.key===key);
-        if (exact.length===1) return {name:exact[0].name,known:true,suggestions:[]};
-        // 誤認識が近いカードは確認用候補だけを返す。
+    // 同じ区分のDB全体から、文字数と編集距離で類似した名前を検索。
+    // 確定済みの名前についても類似名を調べ、形状照合の上位だけに依存しない。
+    const similarCache=new Map();
+    function rankNear(key,category,excludeName="") {
+        if(!key) return [];
         const threshold=key.length>=10?3:key.length>=5?2:1;
         const near=[];
-        for (const c of candidates) {
-            if(Math.abs(c.key.length-key.length)>threshold) continue;
+        for(const c of buckets.get(category)||[]) {
+            if(c.name===excludeName || Math.abs(c.key.length-key.length)>threshold) continue;
             const dist=imageEditDistance(key,c.key);
             if(dist<=threshold && dist/Math.max(c.key.length,key.length)<=.34) near.push({...c,dist});
         }
         near.sort((a,b)=>a.dist-b.dist || Math.abs(a.key.length-key.length)-Math.abs(b.key.length-key.length));
-        return {name:String(raw).trim(),known:false,suggestions:near.slice(0,3).map(c=>c.name)};
+        return [...new Set(near.map(c=>c.name))];
+    }
+    function match(raw, category) {
+        const key=imageOcrNameKey(raw);
+        if(!key) return {name:"",known:false,suggestions:[]};
+        const candidates=buckets.get(category)||[];
+        const exact=[...new Set(candidates.filter(c=>c.key===key).map(c=>c.name))];
+        const literal=exact.find(name=>name===String(raw).trim());
+        if(literal || exact.length===1) return {name:literal||exact[0],known:true,suggestions:[]};
+        // 表記が曖昧な場合は、正式名の候補だけを返す。
+        const near=rankNear(key,category);
+        return {name:String(raw).trim(),known:false,suggestions:near.slice(0,5)};
+    }
+    match.getSimilarNames = (name,category)=>{
+        if(!name) return [];
+        const cacheKey=category+"\0"+name;
+        if(!similarCache.has(cacheKey)) {
+            similarCache.set(cacheKey,rankNear(imageOcrNameKey(name),category,name).slice(0,4));
+        }
+        return similarCache.get(cacheKey);
     };
+    match.hasName = (name,category)=>(buckets.get(category)||[]).some(card=>card.name===name);
+    return match;
 }
 
 // カード名の文字画像をDBの正式名と直接照合する（文字認識の補助）。
@@ -2644,61 +2663,59 @@ function getImageNameReviewGroup(names) {
     return IMAGE_NAME_REVIEW_GROUPS.find(group => group.some(name => keys.has(imageOcrNameKey(name)))) || null;
 }
 
-function shouldRunImageNameOCR(visual) {
+function shouldRunImageNameOCR(visual,match,category) {
     const [first,second] = visual || [];
-    // 類似名グループは形状照合の距離・順位差が十分でも必ずOCRで再確認。
-    return !first || first.distance>.205 || (second && second.distance-first.distance<.025) ||
-        Boolean(getImageNameReviewGroup((visual || []).map(candidate => candidate.name)));
+    // 形状照合が十分強くても、同区分のDBに類似名があれば必ずOCRで再確認。
+    if(!first||first.distance>.205||(second&&second.distance-first.distance<.025)) return true;
+    if(getImageNameReviewGroup((visual||[]).map(candidate=>candidate.name))) return true;
+    return Boolean(match?.getSimilarNames(first.name,category).length);
 }
 
 function chooseImageName(raw,visual,match,category) {
     const ocr=match(raw?.text||"",category);
     const confidence=Number(raw?.confidence||0);
-    const visualFirst=visual?.[0];
-    const group=getImageNameReviewGroup([ocr.known ? ocr.name : "", visualFirst?.name]);
-    if(group) {
-        // 似た名前は二重照合。片方の結果だけで別カードを自動確定しない。
-        const validGroup=group.filter(name=>match(name,category).known);
-        const ocrInGroup=ocr.known&&validGroup.includes(ocr.name);
-        const agreed=ocrInGroup&&visualFirst?.name===ocr.name;
-        if(agreed) {
-            return {...ocr,lowConfidence:confidence<65,suggestions:confidence<65?validGroup:[],source:"ocr"};
-        }
-        // 不一致、文字が読めない場合、または形状照合が利用できない場合は候補選択へ。
-        // それぞれのカード名を正しく保持し、どちらかへ一律に置き換えない。
-        const suggestions=[...new Set([
-            ...(ocr.known?[ocr.name]:[]),...validGroup,
-            ...(visualFirst&&visualFirst.distance<=.235?[visualFirst.name]:[])
-        ])].filter(name=>match(name,category).known);
+    const rawText=String(raw?.text||"").trim();
+    const [first,second]=visual||[];
+    const gap=second?second.distance-first.distance:1;
+    const plausible=Boolean(first&&first.distance<=.235);
+    const strongVisual=Boolean(first&&first.distance<=.205&&gap>=.025);
+    const visualNames=plausible
+        ? visual.filter(candidate=>candidate.distance<=.235&&candidate.distance-first.distance<=.06).map(candidate=>candidate.name)
+        : [];
+    const group=getImageNameReviewGroup([ocr.known?ocr.name:"",first?.name])||[];
+    const ocrSimilar=ocr.known?match.getSimilarNames(ocr.name,category):[];
+    const visualSimilar=plausible?match.getSimilarNames(first.name,category):[];
+    const similar=[...new Set([...group,...ocrSimilar,...visualSimilar])]
+        .filter(name=>match.hasName(name,category));
+    const hasSimilar=Boolean(ocrSimilar.length||visualSimilar.length||
+        group.some(name=>match.hasName(name,category)&&name!==(ocr.known?ocr.name:first?.name)));
+
+    // 文字認識が正式名と完全一致し、形状照合も同一なら確定。
+    if(ocr.known&&confidence>=65&&plausible&&ocr.name===first.name) {
+        return {...ocr,lowConfidence:false,source:"ocr"};
+    }
+    // 形状が利用できなくても、類似名のない高信頼の完全一致なら確定。
+    if(ocr.known&&confidence>=65&&!plausible&&!hasSimilar) {
+        return {...ocr,lowConfidence:false,source:"ocr"};
+    }
+    // 類似名がなく、形状が十分明瞭でOCRとの矛盾もない場合だけ従来通り自動補完。
+    if(!ocr.known&&strongVisual&&!hasSimilar&&
+        (!rawText||(ocr.suggestions.length===1&&ocr.suggestions[0]===first.name))) {
+        return {name:first.name,known:true,lowConfidence:false,suggestions:[],source:"visual",original:rawText};
+    }
+
+    // すべてのカードを対象に、曖昧なら既知カードを勝手に確定しない。
+    // OCRの完全一致、形状の最上位、過去の取り違え例、DB・OCRの類似候補を優先。
+    const suggestions=[...new Set([
+        ...(ocr.known?[ocr.name]:[]),...(plausible?[first.name]:[]),
+        ...group,...ocr.suggestions,...similar,...visualNames
+    ])].filter(name=>match.hasName(name,category)).slice(0,5);
+    if(suggestions.length) {
         return {name:"",known:false,lowConfidence:true,suggestions,requiresChoice:true,
-            source:"review",original:raw?.text||""};
+            source:"review",original:rawText};
     }
-    if(!visual?.length)return {...ocr,lowConfidence:!ocr.known||confidence<65};
-    const first=visual[0],second=visual[1],gap=second?second.distance-first.distance:1;
-    const close=visual.filter(c=>c.distance-first.distance<=.06);
-    const suggestions=visual.map(c=>c.name);
-    const ocrKey=imageOcrNameKey(raw?.text||"");
-    // 高信頼度・正式名完全一致のOCRを、形状照合の別カードで上書きしない。
-    if(ocr.known && confidence>=65) {
-        const same=ocr.name===first.name;
-        return {...ocr,lowConfidence:!same,suggestions:same?[]:suggestions,source:"ocr"};
-    }
-    if(ocr.known && close.some(c=>c.key===imageOcrNameKey(ocr.name))){
-        // 辞書の一致と画像の候補が整合していれば、直接一致を優先。
-        const same=ocr.name===first.name;
-        return {...ocr,lowConfidence:!same||Number(raw?.confidence||0)<65,
-            suggestions:same&&Number(raw?.confidence||0)>=65?[]:suggestions,source:"ocr"};
-    }
-    if(first.distance<=.235){
-        // 見た目が十分近い名前だけ自動補完。似た名前の差が小さい場合は確認対象。
-        const nearOcr=ocr.suggestions.includes(first.name)&&ocrKey.length>=3;
-        const needsReview=gap<.025 || (!nearOcr && first.distance>.205);
-        return {name:first.name,known:true,lowConfidence:needsReview,suggestions:needsReview?suggestions:[],
-            source:"visual",original:raw?.text||""};
-    }
-    // 未登録カードなどを無理に既知のカードに置換しない。
-    if(ocr.known)return {...ocr,lowConfidence:true,suggestions,source:"ocr"};
-    return {...ocr,suggestions:[...new Set([...ocr.suggestions,...suggestions])].slice(0,3),lowConfidence:true};
+    // 読み取れない、または未登録と思われる名前は既知カードへ置換しない。
+    return {...ocr,known:false,lowConfidence:true,suggestions:[],original:rawText};
 }
 
 function formatImageOcrRecipe(layout, matches, counts) {
@@ -2725,8 +2742,10 @@ function formatImageOcrRecipe(layout, matches, counts) {
         if(typeof quantity==="number") sums[section]+=quantity;
         else unknownQuantity++;
         if(!m.known) {
-            unrecognized++;
-            if(!m.requiresChoice || !m.suggestions.length) {
+            if(m.requiresChoice && m.suggestions.length) {
+                uncertain++;
+            } else {
+                unrecognized++;
                 warnings.push(`${labels[r.category]}${r.row}行目：${name}${m.suggestions.length ? " ／候補："+m.suggestions.join("、") : ""}`);
             }
         }
@@ -2795,8 +2814,9 @@ async function readDeckImage() {
             visualUnavailable=true;
             console.warn("文字形状照合を利用できないためOCRへ切り替えます",error);
         }
+        const match=createImageCardMatcher(cardDatabase);
         const ocrRows=all.map((row,i)=>({...row,originalIndex:i})).filter(row=>
-            shouldRunImageNameOCR(visualRanks[row.originalIndex]));
+            shouldRunImageNameOCR(visualRanks[row.originalIndex],match,row.category));
         status.textContent="OCRの準備中（初回は読み込みに時間がかかります）...";
         const engine=await loadOcrLibrary();
         let done=0;
@@ -2851,7 +2871,6 @@ async function readDeckImage() {
             progress.value=Math.min(99,32+done/total*67);
         }
         await runBatches([...all,...layout.totals],"countBox",true,recognition.counts);
-        const match=createImageCardMatcher(cardDatabase);
         const matches=recognition.names.map((item,i)=>chooseImageName(item,visualRanks[i],match,all[i].category));
         const result=formatImageOcrRecipe(layout,matches,recognition.counts);
         document.getElementById("deck-import").value=result.text;
@@ -2859,12 +2878,13 @@ async function readDeckImage() {
         updateRecipeDiffButton();
         let resolvedReviewCount=0;
         function updateImageResultStatus() {
-            const unrecognized=result.unrecognized-resolvedReviewCount;
-            const problems=unrecognized||result.unknownQuantity||result.uncertain||!result.totalsMatch||visualUnavailable;
+            const unrecognized=result.unrecognized;
+            const uncertain=Math.max(0,result.uncertain-resolvedReviewCount);
+            const problems=unrecognized||result.unknownQuantity||uncertain||!result.totalsMatch||visualUnavailable;
             status.textContent=`画像抽出完了：メイン${result.sums.main}枚 / EX${result.sums.extra}枚（未確定の枚数を除く）`;
             if(problems) {
                 status.style.color=unrecognized||result.unknownQuantity||!result.totalsMatch||visualUnavailable?"var(--error)":"#FFD09A";
-                status.textContent+=`／未認識${unrecognized}件・候補要確認${result.uncertain}件・枚数要確認${result.unknownQuantity}件。読み取り結果を確認してください。`;
+                status.textContent+=`／未認識${unrecognized}件・候補要確認${uncertain}件・枚数要確認${result.unknownQuantity}件。読み取り結果を確認してください。`;
             } else {
                 status.style.color="green";
                 status.textContent+="（合計枚数一致。カード名も必ず確認してください）";
@@ -2875,7 +2895,7 @@ async function readDeckImage() {
         const report=[`画像の合計欄：メイン${result.expected[0]??"不明"}枚 / EX${result.expected[1]??"不明"}枚`, `カード名の文字形状による補完：${result.visualCorrected}件（元画像と必ず照合してください）`];
         if(visualUnavailable) report.push("文字形状照合用フォントを読み込めませんでした。assets/deck-match.woff が正しい場所にあるか確認してください。");
         if(!result.totalsMatch) report.push("合計欄と抽出した枚数が一致しない、または合計欄を認識できませんでした。");
-        if(result.uncertain) report.push(`名称の確認が必要なカード：${result.uncertain}件（テキスト欄で原画像と照合してください）`);
+        if(result.reviewChoices.length) report.push("候補が表示されたカードは元画像と照合し、正しいカードを選択してください。候補にない場合はテキスト欄で修正できます。");
         report.push(...result.warnings);
         report.forEach(line=>{
             const item=document.createElement("li");
@@ -2884,7 +2904,7 @@ async function readDeckImage() {
         for(const review of result.reviewChoices) {
             const item=document.createElement("li");
             const label=document.createElement("p");
-            label.textContent=`${review.label}：似たカード名のため要確認。元画像と照合して選択してください。`;
+            label.textContent=`${review.label}：カード名の判定が曖昧です。元画像と照合して選択してください。`;
             item.append(label);
             if(review.original) {
                 const recognized=document.createElement("p");
