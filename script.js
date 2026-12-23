@@ -1443,6 +1443,12 @@ function evaluateDeckPower(main, extra) {
         finalReliabilityMultiplier, useThemeAbility, mainPowerBeforeTheme, extraPowerBeforeTheme, themeAbilityPenalty };
 }
 
+// 内訳の割合は残存倍率でなく、実際の減点が補正前評価点に占める割合を表示する。
+function formatPenaltyDetail(penalty, rawPower) {
+    const percent = rawPower > 0 ? penalty / rawPower * 100 : 0;
+    return `-${penalty.toFixed(2)} pt（${percent.toFixed(1)}％減）`;
+}
+
 // デッキパワーの計算
 function calculateDeckPower() {
 
@@ -1491,7 +1497,7 @@ function calculateDeckPower() {
         genericBonus, themeBonus, lockCount, lockKindCount, lockBonus, genericExCount,
         genericExBonus, power, rawPower, mainWeight, extraWeight, extraFillBonus, historical, handTrapCountForDisplay,
         starter, handTrapExcessMultiplier, handTrapExcessPenalty, starterRateMultiplier, starterRatePenalty,
-        finalReliabilityMultiplier, useThemeAbility, mainPowerBeforeTheme, extraPowerBeforeTheme, themeAbilityPenalty
+        useThemeAbility, mainPowerBeforeTheme, extraPowerBeforeTheme, themeAbilityPenalty
     } = evaluateDeckPower(mainDeck, extraDeck);
 
     // ランク判定
@@ -1613,15 +1619,15 @@ setDetail("generic-ex-power-result", historical ? "100点換算" : "汎用EX補�
 const excessDetail = document.getElementById("handtrap-excess-power-result");
 const showExcess = isStandardRegulation() && handTrapExcessMultiplier < 1;
 setDetail("handtrap-excess-power-result", "手札誘発過剰補正",
-    `-${handTrapExcessPenalty.toFixed(2)} pt（${(handTrapExcessMultiplier * 100).toFixed(1)}％）`);
+    formatPenaltyDetail(handTrapExcessPenalty, rawPower));
 excessDetail.style.color = "red";
 excessDetail.title = `手札誘発：${handTrapCountForDisplay}枚（${(handTrapCountForDisplay / mainCount * 100).toFixed(1)}％）／補正用初動率：${((starter?.reliabilityRate || 0) * 100).toFixed(1)}％`;
 
 const starterRateDetail = document.getElementById("starter-rate-power-result");
 setDetail("starter-rate-power-result", "初動率補正",
-    `-${starterRatePenalty.toFixed(2)} pt（${(finalReliabilityMultiplier * 100).toFixed(1)}％）`);
+    formatPenaltyDetail(starterRatePenalty, rawPower));
 starterRateDetail.style.color = "red";
-starterRateDetail.title = `通常初動率倍率：${(starterRateMultiplier * 100).toFixed(1)}％。過剰採用補正と重なる減点は適用しません。`;
+starterRateDetail.title = `通常初動率の減点率：${((1 - starterRateMultiplier) * 100).toFixed(1)}％。内訳には過剰採用補正と重複しない減点のみ表示します。`;
 
 // 使用しない補正は非表示。レギュレーション切替時には再表示する。
 for (const [id, visible] of [
@@ -1663,8 +1669,7 @@ setDetail(
     starterResult.hidden = !starter;
     if (starter) {
         starterResult.textContent = hasStarterColumns
-            ? `推定初動率：${(starter.anyRate * 100).toFixed(1)}％（${starter.free + starter.normal}枚）` +
-                (starter.unreviewed ? `・未判定${starter.unreviewed}枚` : "")
+            ? `推定初動率：${(starter.anyRate * 100).toFixed(1)}％（${starter.free + starter.normal}枚）`
             : "推定初動率：初動DB未読込";
         starterResult.title = hasStarterColumns
             ? `召喚権不要：${starter.free}枚／召喚権消費：${starter.normal}枚／補正用初動率：${(starter.reliabilityRate * 100).toFixed(1)}％。特定の手札の組合せは未検証。`
