@@ -1280,9 +1280,10 @@ function chanceOfStarter(total, count, handSize = 5) {
     return 1 - miss;
 }
 
-// 召喚権を消費する初動は信頼度を85%として扱う暫定設定。
-// フラグ3は特定の組合せを検証できないため、一枚初動には含めない。
+// 召喚権を消費する初動は信頼度85%、条件付き初動は42.5%として扱う暫定設定。
+// 条件付き初動は実際の手札の組合せの成立を判定するものではない。
 const NORMAL_SUMMON_STARTER_RELIABILITY = 0.85;
+const CONDITIONAL_STARTER_RELIABILITY = 0.425;
 
 function estimateStarterRate(deck) {
     const total = getDeckCount(deck);
@@ -1316,17 +1317,24 @@ function estimateStarterRate(deck) {
     }
     let free = 0;
     let normal = 0;
+    let conditional = 0;
     let unreviewed = 0;
     for (const card of deck) {
         if (card.starterFlag == null) unreviewed += card.quantity;
         const resolved = resolve(card);
         if (resolved === 1) free += card.quantity;
         if (resolved === 2) normal += card.quantity;
+        if (resolved === 3) conditional += card.quantity;
     }
     const freeRate = chanceOfStarter(total, free);
-    const anyRate = chanceOfStarter(total, free + normal);
-    const reliabilityRate = freeRate + NORMAL_SUMMON_STARTER_RELIABILITY * (anyRate - freeRate);
-    return {free, normal, unreviewed, anyRate, reliabilityRate};
+    const singleRate = chanceOfStarter(total, free + normal);
+    const allRate = chanceOfStarter(total, free + normal + conditional);
+    // 一枚初動を引けず条件付き初動を引いた場合の寄与だけを加算し、二重計上を防ぐ。
+    const conditionalContribution = CONDITIONAL_STARTER_RELIABILITY * (allRate - singleRate);
+    const anyRate = singleRate + conditionalContribution;
+    const reliabilityRate = freeRate + NORMAL_SUMMON_STARTER_RELIABILITY * (singleRate - freeRate)
+        + conditionalContribution;
+    return {free, normal, conditional, unreviewed, anyRate, reliabilityRate};
 }
 
 // 手札誘発の採用率が50%を超える場合のみ、推定初動の不足に応じて
@@ -1339,7 +1347,7 @@ function calculateHandTrapExcess(handTrapCount, mainCount, reliabilityRate) {
     return 1 - 0.8 * excess * (1 - reliability);
 }
 
-// 一枚初動率の不足による通常補正（暫定）。補正用初動率80%以上なら減点なし。
+// 初動率の不足による通常補正（暫定）。補正用初動率80%以上なら減点なし。
 // 条件付き初動や未判定カードがあるため、0%でも最大15%に限定する。
 const STARTER_RATE_THRESHOLD = 0.8;
 const MAX_STARTER_RATE_PENALTY = 0.15;
@@ -1669,10 +1677,10 @@ setDetail(
     starterResult.hidden = !starter;
     if (starter) {
         starterResult.textContent = hasStarterColumns
-            ? `推定初動率：${(starter.anyRate * 100).toFixed(1)}％（${starter.free + starter.normal}枚）`
+            ? `推定初動率：${(starter.anyRate * 100).toFixed(1)}％（${starter.free + starter.normal + starter.conditional}枚）`
             : "推定初動率：初動DB未読込";
         starterResult.title = hasStarterColumns
-            ? `召喚権不要：${starter.free}枚／召喚権消費：${starter.normal}枚／補正用初動率：${(starter.reliabilityRate * 100).toFixed(1)}％。特定の手札の組合せは未検証。`
+            ? `召喚権不要：${starter.free}枚／召喚権消費：${starter.normal}枚／条件付き：${starter.conditional}枚／補正用初動率：${(starter.reliabilityRate * 100).toFixed(1)}％。特定の手札の組合せは未検証。`
             : "初動フラグ・サーチ対象タグ付きのカードDBが必要です。";
     }
     const themeModeNotice = document.getElementById("theme-rating-mode-notice");
