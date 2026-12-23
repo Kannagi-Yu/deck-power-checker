@@ -1,0 +1,412 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>デッキパワーチェッカー</title>
+    <link rel="stylesheet" href="./style.css?v=41">
+    <style>
+        /* 追加した評価内訳だけ、既存の左右整列に合わせる */
+        #generic-power-result, #lock-power-result, #generic-ex-power-result, #handtrap-excess-power-result,
+        #theme-ability-power-result, #starter-rate-power-result, #extra-composition-result {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 8px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <header class="site-header">
+        <div class="header-title">
+            <h1>DECK POWER CHECKER</h1>
+        </div>
+
+        <!-- 更新時に日付を変更してください -->
+        <p class="last-updated">最終更新日：<time datetime="2026-12-23">2026年12月23日</time></p>
+        <p class="header-subtitle">遊戯王マスターデュエル デッキ評価ツール</p>
+        <p id="data-status">カードデータ読み込み中...</p>
+    </header>
+
+    <nav class="mobile-tabs">
+        <button class="tab-button" data-tab="import" aria-pressed="false">
+            取り込み
+        </button>
+        <button class="tab-button active" data-tab="deck" aria-pressed="true">
+            デッキ編集
+        </button>
+        <button class="tab-button" data-tab="result" aria-pressed="false">
+            評価結果
+        </button>
+    </nav>
+
+    <div id="mobile-card-details-slot" class="mobile-card-details-slot"></div>
+
+    <main class="workspace" data-mobile-page="deck">
+
+        <!-- 左カラム：取り込み・カード検索 -->
+
+        <aside class="panel import-panel" id="tab-import">
+
+          <details class="panel-section import-collapse">
+
+    <summary>デッキ取り込み</summary>
+
+                <div class="import-common-note">
+                    <p><strong>他のユーザーのデッキを取り込む場合（PC・スマートフォン共通）</strong></p>
+                    <p>ニューロンで保存できるデッキは「マイデッキ」に登録されているデッキのみです。他のユーザーのデッキは「デッキをコピー」ボタンを押してマイデッキにコピーし、以下の手順を行ってください。</p>
+                </div>
+
+                <h3>PDFから取り込む（PC向け）</h3>
+                <ol class="import-instructions">
+                    <li>PC版の遊戯王ニューロン（公式カードデータベース）の「マイデッキ」から取り込みたいデッキを表示してください。</li>
+                    <li>「PDF」の項目にある「PDFで保存」ボタンを押し、デッキレシピをPDF形式で保存してください。</li>
+                    <li>本ツールで保存したPDFファイルを選択してください。</li>
+                    <li>「PDFを読み込む」ボタンを押してください。複数ページのPDFにも対応しています。</li>
+                    <li>読み込まれたカードリストを確認し、「デッキに反映」ボタンを押すことで取り込みが完了します。</li>
+                </ol>
+                <input type="file" id="pdf-file" accept=".pdf,application/pdf">
+                <button id="pdf-import-button">PDFを読み込む</button>
+                <p id="pdf-result" role="status"></p>
+
+                <hr>
+
+                <h3>画像から取り込む（スマートフォン向け）</h3>
+                <ol class="import-instructions">
+                    <li>遊戯王ニューロンアプリの「マイデッキ」を開いてください。</li>
+                    <li>取り込みたいデッキを選択してください。</li>
+                    <li>「確認」ボタンを押してください。</li>
+                    <li>「リスト保存」ボタンを押してください。</li>
+                    <li>「画像を保存」を選択し、デッキレシピ画像を保存してください。</li>
+                    <li>本ツールで保存したJPGまたはPNG画像を選択し、「画像を読み込む」ボタンを押してください。</li>
+                    <li>読み込まれたカードリストを確認し、「デッキに反映」ボタンを押してください。</li>
+                </ol>
+                <p class="description">※文字認識とカード名の形状照合で読み取ります。似た名前のカードや未登録カードは誤認識する場合があるため、取り込み前に元画像と照合してください。初回は照合用データの準備に時間がかかります。画像は端末内で処理されます。</p>
+                <input type="file" id="image-file" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
+                <button id="image-import-button">画像を読み込む</button>
+                <progress id="image-progress" max="100" hidden aria-label="画像読み込みの進捗"></progress>
+                <p id="image-result" role="status"></p>
+                <details id="image-notes" hidden>
+                    <summary>画像読み取り結果の確認</summary>
+                    <ul id="image-note-list"></ul>
+                </details>
+
+                <hr>
+
+                <h3>テキストから取り込む（共通）</h3>
+                <p class="description">「カード名,枚数」の形式で1行ずつ入力してください。PDF・画像を読み込んだ結果もこの欄に表示されます。</p>
+                <textarea id="deck-import" rows="8" placeholder="灰流うらら,3&#10;増殖するG,2&#10;無限泡影,3"></textarea>
+                <p class="description">AIを利用してデッキレシピ画像や公開デッキのURLをテキスト化したものも取り込めます。AIには「このデッキレシピをカード名,枚数の形式で1行ずつ出力してください」と指示してください。読み取り結果は必ずご確認ください。</p>
+                <button id="import-button">デッキに反映</button>
+
+          <p id="import-result" role="status"></p>
+
+</details>
+
+<section class="panel-section">
+
+    <h2>カード検索</h2>
+
+                <input type="text"
+                       id="card-search"
+                       placeholder="カード名・分類名・評価点で検索"
+                       aria-describedby="search-guide"
+                       autocomplete="off">
+
+                <p id="search-guide">
+                    <span>カード名（部分一致）で検索ができます。</span>
+                    <span>0～99の数値でその点数で評価されているカードの検索ができます。</span>
+                    <span>分類検索（完全一致）「手札誘発」「汎用カード」「オーバーパワーカード」「汎用EX」で検索することでこれに分類されて評価に補正をかけているカードが検索できます。</span>
+                </p>
+                <p id="search-count"></p>
+
+                <div id="search-results"
+                     class="scroll-list"></div>
+
+            </section>
+
+        </aside>
+
+        <!-- 中央カラム：デッキ編集 -->
+
+        <section class="panel deck-panel" id="tab-deck" data-deck-view="main">
+
+            <div class="section-heading">
+
+                <h2>デッキ編集</h2>
+
+                <button id="reset-deck-button">
+                    リセット
+                </button>
+
+            </div>
+
+            <div id="desktop-card-details-slot" class="desktop-card-details-slot">
+                <div class="deck-display-options">
+                    <div class="regulation-controls">
+                     <label class="regulation-select-label" for="regulation-mode">
+                        <span>レギュレーション</span>
+                        <select id="regulation-mode">
+                            <option value="standard">スタンダード</option>
+                            <option value="unlimited">アンリミテッド</option>
+                        </select>
+                    </label>
+                    <button type="button" id="regulation-view-button" aria-haspopup="dialog">規制一覧</button>
+                    </div>
+                    <label class="card-details-toggle" for="show-card-details">
+                        <input type="checkbox" id="show-card-details">
+                        <span>カードの評価点・分類を表示する</span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="deck-name-field">
+
+                <label for="deck-name">
+                    デッキ名（任意）
+                </label>
+
+                <input type="text"
+                       id="deck-name"
+                       placeholder="デッキ名を入力"
+                       maxlength="40">
+
+            </div>
+
+            <div class="mobile-deck-tabs" aria-label="デッキ区分">
+                <button type="button" data-deck-view="main" aria-pressed="true">メイン <span id="mobile-main-count">0/60</span></button>
+                <button type="button" data-deck-view="extra" aria-pressed="false">EX <span id="mobile-extra-count">0/15</span></button>
+            </div>
+            <section class="deck-section" id="main-deck-section">
+
+                <div class="section-heading">
+                    <h3>メインデッキ</h3>
+                    <p id="main-count">0 / 60 枚</p>
+                </div>
+
+                <div id="main-deck"
+                     class="scroll-list"></div>
+
+            </section>
+
+            <section class="deck-section" id="extra-deck-section">
+
+                <div class="section-heading">
+                    <h3>EXデッキ</h3>
+                    <p id="extra-count">0 / 15 枚</p>
+                </div>
+
+                <div id="extra-deck"
+                     class="scroll-list"></div>
+
+            </section>
+
+        </section>
+
+        <!-- 右カラム：評価結果 -->
+
+        <aside class="panel result-panel" id="tab-result">
+
+            <h2>評価結果</h2>
+
+    
+<div class="power-display">
+
+    <p class="power-label" id="power-label">DECK POWER</p>
+
+    <p id="power-result">未計算</p>
+
+    <div id="rank-display" hidden>
+
+        <div id="rank-letter"></div>
+
+        <p id="machine-name"></p>
+
+        <p id="rank-result"></p>
+        <p id="historical-strength" hidden></p>
+
+    </div>
+
+</div>
+
+
+            <button id="calculate-button">
+                デッキパワーを計算
+            </button>
+
+            <div id="power-details" hidden>
+
+                <section class="result-section">
+
+                    <h3>デッキ構成</h3>
+
+                    <p id="result-main-count"></p>
+                    <p id="result-extra-count"></p>
+                    <p id="result-generic-count"></p>
+                    <p id="result-starter-rate" hidden></p>
+                    <p id="theme-rating-mode-notice" hidden></p>
+                    <div id="unlimited-verification" hidden>
+                        <p id="regulation-violation-result"></p>
+                        <p id="compliant-main-average" title="現行レギュレーションの上限を超える枚数を除き、既存のカード単位の補正を適用した平均点"></p>
+                    </div>
+
+                </section>
+
+                <section class="result-section" id="score-breakdown">
+
+                    <h3>評価点の内訳</h3>
+
+                    <p id="main-power-result"></p>
+                    <p id="extra-power-result"></p>
+                    <p id="theme-ability-power-result" hidden></p>
+                    <p id="extra-composition-result" hidden></p>
+                    <p id="handtrap-power-result"></p>
+                    <p id="generic-power-result"></p>
+                    <p id="theme-power-result"></p>
+                    <p id="lock-power-result"></p>
+                    <p id="generic-ex-power-result"></p>
+                    <p id="handtrap-excess-power-result" hidden></p>
+                    <p id="starter-rate-power-result" hidden></p>
+
+                    <hr>
+
+                    <p id="total-power-result"></p>
+
+                </section>
+
+            </div>
+
+            <details class="rating-criteria" id="rating-criteria">
+                <summary>評価基準について</summary>
+                <div class="rating-criteria-body">
+                    <p>本ツールは、カード単体の性能、所属テーマの強さ、汎用カードの採用状況などからデッキパワーを数値化し、対戦相手とのデッキパワーの差を把握することを目的としています。</p>
+
+                    <h3>カード単体の評価</h3>
+                    <p>カードの召喚条件・効果の発動条件・初動性能・展開力、妨害性能・耐性、汎用性などを確認し、過去および現在の対戦環境やデッキレシピでの採用状況も参考にして、独自に評価点を設定しています。</p>
+
+                    <h3>基礎評価点</h3>
+                    <p>メインデッキとEXデッキそれぞれについて、採用枚数を反映したカードの平均評価点を算出し、メインデッキの平均点とEXデッキの平均点を35：65の割合で合算します。</p>
+                    <p>EXデッキを採用していない場合は、メインデッキの平均点を100％として計算します。また、登場時期や所属テーマのパワー水準に応じて、カード単体の評価点に減点補正をかけています。スタンダードではテーマの10段階能力評価を使用します。</p>
+
+                    <h3>評価点の補正</h3>
+                    <dl>
+                        <dt>テーマ能力補正（スタンダード）</dt>
+                        <dd>展開力・貫通力・継戦能力・後攻性能の総合評価（10点満点）に応じ、所属テーマのカード評価点を85～100％の範囲で補正します。未登録テーマは減点せず、旧環境のTier補正は維持します。</dd>
+                        <dt>EX構成補正（スタンダード）</dt>
+                        <dd>極端に低い評価のEXカードを採用して総合評価点を不当に下げる構築に対する対策を行います。実際の召喚可否を判定するものではありません。</dd>
+                        <dt>手札誘発なし補正</dt>
+                        <dd>汎用手札誘発カードをメインデッキに1枚も採用していない場合、5点減点します。</dd>
+                        <dt>手札誘発・汎用補正</dt>
+                        <dd>手札誘発や妨害・盤面突破などに優れた汎用カードのメインデッキでの採用割合に応じて、最大15点加点します。</dd>
+                        <dt>手札誘発過剰補正（スタンダード）</dt>
+                        <dd>手札誘発がメインデッキの50％を超える場合、採用率と推定初動率に応じて全補正後の評価点を最大80％減点します。推定初動率は一枚初動・条件付き初動・有効なサーチやリクルート札を基に先攻初手5枚で算出します。一枚初動を引けず条件付き初動を引いた確率は、42.5％の信頼度として推定初動率に反映します。</dd>
+                        <dt>初動率補正（スタンダード）</dt>
+                        <dd>補正用初動率が80％未満の場合、最大15％減点します。召喚権不要の一枚初動は100％、召喚権を使う一枚初動は85％、条件付き初動は42.5％の信頼度として補正用初動率を計算します。複数の初動を引いた場合は最も信頼度の高い分類で計算し、個別の組合せの成立は判定しません。手札誘発過剰補正と重なる場合は大きい方の減点のみ適用します。</dd>
+                        <dt>テーマTier補正</dt>
+                        <dd>環境におけるテーマの強さと、手札誘発を除いたメインデッキでの採用割合に応じて加点します。スタンダードでは採用割合10％以下を0点、30％以上を最大加点とし、10～30％の間は割合に応じて加点します。加点対象の環境テーマが複数ある場合は、最も上位のTierのテーマの加点を基準とし、その他のテーマを3分の1に抑えます。最大20点加点します。アンリミテッドの採用割合補正は従来どおりです。</dd>
+                        <dt>オーバーパワーカード補正</dt>
+                        <dd>強力な制圧効果、耐性・高打点、相手の行動を大幅に制限する効果など、カジュアル対戦においてはゲーム展開を一方的にしやすいカードに対し、スタンダードでは同名カードの1枚目を6点、2枚目を2点、3枚目を1点加点します。別名カードは個別に加点しますが、加点の総額は最大18点です。アンリミテッドでは従来どおり採用1枚につき6点、最大18点加点します。</dd>
+                        <dt>汎用EX補正</dt>
+                        <dd>幅広いデッキで強力な性能を発揮する汎用EXモンスターに対し、採用1種類につき4点、最大12点加点します。デッキ全体でそのカードと同じ所属テーマのカードを7枚以上採用している場合は、そのカードへの加点を免除します。</dd>
+                    </dl>
+
+                    <div id="standard-rank-criteria">
+                    <h3>評価ランク</h3>
+                    <table class="criteria-rank-table">
+                        <thead>
+                            <tr><th scope="col">ランク</th><th scope="col">評価点</th><th scope="col">目安・マシンパワー</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="SS">SS</span></th><td>120以上</td><td>環境トップデッキ<span class="criteria-machine">ジェット機</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="S">S</span></th><td>100～120未満</td><td>競技向けデッキ<span class="criteria-machine">F1マシン</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="A">A</span></th><td>80～100未満</td><td>現代テーマデッキ・高パワーデッキ<span class="criteria-machine">スポーツカー</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="B">B</span></th><td>60～80未満</td><td>現代カジュアルデッキ<span class="criteria-machine">普通乗用車</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="C">C</span></th><td>45～60未満</td><td>低パワーカジュアルデッキ<span class="criteria-machine">原付バイク</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="D">D</span></th><td>30～45未満</td><td>旧世代相当デッキ<span class="criteria-machine">自転車</span></td></tr>
+                            <tr><th scope="row"><span class="criteria-rank" data-rank="E">E</span></th><td>30未満</td><td>初期世代相当デッキ<span class="criteria-machine">三輪車</span></td></tr>
+                        </tbody>
+                    </table>
+                    <p class="criteria-note">乗り物の表記はデッキ間の性能差を直感的にイメージするための比喩表現です。</p>
+                    </div>
+                    <div id="historical-strength-criteria" hidden>
+                        <h3>レギュレーション内の強弱基準</h3>
+                        <p id="historical-strength-criteria-text"></p>
+                    </div>
+                    <p class="criteria-note">※評価結果はあくまでデッキパワーの目安です。実際の勝率やデッキ間の相性、プレイヤーの技量を保証するものではありません。</p>
+                </div>
+            </details>
+
+            <div id="export-buttons">
+
+                <button id="copy-recipe-button" disabled>
+                    デッキレシピをコピー
+                </button>
+
+                <button id="download-image-button" disabled>
+                    評価結果をPNG画像で保存
+                </button>
+
+                <p id="export-status"></p>
+
+            </div>
+
+        </aside>
+
+    </main>
+
+    <dialog id="regulation-dialog" aria-labelledby="regulation-dialog-title">
+        <div class="regulation-dialog-header">
+            <h2 id="regulation-dialog-title">レギュレーション</h2>
+            <button type="button" id="regulation-dialog-close" aria-label="閉じる">閉じる ×</button>
+        </div>
+        <div id="regulation-dialog-meta"></div>
+        <p id="regulation-list-status" role="status"></p>
+        <div id="regulation-list-controls">
+            <input id="regulation-card-search" type="search" placeholder="カード名で検索" aria-label="規制カード名で検索" autocomplete="off">
+        </div>
+        <div id="regulation-list-scroll" class="scroll-list">
+            <div id="regulation-search-results" hidden></div>
+            <div id="regulation-list"></div>
+        </div>
+    </dialog>
+
+    <footer class="site-footer">
+
+        <p>
+            本サイトは非公式のファンメイドツールです。
+            KONAMIおよび公式サービスとは関係ありません。
+        </p>
+
+        <p>
+            デッキパワーは独自の評価基準による参考指標です。
+            実際の勝率やデッキの強さを保証するものではありません。
+        </p>
+
+        <p>
+            未登録のカードがある場合があります。
+            評価基準や機能は今後変更される場合があります。
+        </p>
+
+        <p>
+            新規カードは実装後、順次評価を追加します。環境補正（テーマTier補正）は毎月15日に更新します。
+        </p>
+        <p class="contact-note">
+            カードの評価点や記載内容の修正に関するお問い合わせは、
+            X：<a href="https://x.com/U_Nagi_Nagi8888" target="_blank" rel="noopener noreferrer">@U_Nagi_Nagi8888（巫部 優）</a>までお願いいたします。
+        </p>
+
+    </footer>
+
+    <script type="module">
+        import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.mjs";
+
+        window.pdfjsLib = pdfjsLib;
+    </script>
+
+    <script src="./script.js?v=20261223-pdf-multipage"></script>
+
+</body>
+</html>
