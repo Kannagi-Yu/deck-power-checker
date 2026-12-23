@@ -26,7 +26,11 @@ function restoreImportedBaseline(value) {
 
 let themeTier = new Map();
 let themeTierLoaded = false;
+// 旧レギュレーションのTier評価は固定し、スタンダードの能力評価とは分離する。
 let themeDebuff = new Map();
+let standardLegacyThemeDebuff = new Map();
+let themeAbilityFactors = new Map();
+let themeAbilityMode = "legacy";
 let themeDebuffLoaded = false;
 let cardDatabaseLoaded = false;
 let banlist = new Map();
@@ -37,6 +41,7 @@ let regulationLoadId = 0;
 let regulationError = "";
 let regulationCatalogError = "";
 let hasReleaseDateColumn = false;
+let hasStarterColumns = false;
 const regulationCache = new Map();
 const regulationCatalog = new Map([
     ["standard", {label: "スタンダード", file: "banlist.csv"}],
@@ -66,7 +71,8 @@ function getReleaseAvailability(card) {
 function evaluationDataReady() {
     return cardDatabaseLoaded && banlistLoaded &&
         (!isHistoricalRegulation() || hasReleaseDateColumn) &&
-        themeTierLoaded && themeDebuffLoaded;
+        themeTierLoaded && themeDebuffLoaded &&
+        (isStandardRegulation() || themeDebuff.size > 0);
 }
 
 // 同名で異なる種類のカードは、過去環境では当時存在する方を優先する。
@@ -590,7 +596,7 @@ async function loadCardData() {
     const status = document.getElementById("data-status");
 
     try {
-        const response = await fetch("./data/card_power.csv");
+        const response = await fetch("./data/card_power.csv", {cache: "no-cache"});
 
         if (!response.ok) {
             throw new Error("CSV取得失敗");
@@ -606,7 +612,10 @@ async function loadCardData() {
 
         const headers = rows[0].split(",").map(value => value.trim());
         const releaseDateIndex = headers.indexOf("初出日");
+        const starterFlagIndex = headers.indexOf("初動フラグ");
+        const starterTagsIndex = headers.indexOf("サーチ対象タグ");
         hasReleaseDateColumn = releaseDateIndex >= 0;
+        hasStarterColumns = starterFlagIndex >= 0 && starterTagsIndex >= 0;
         cardDatabase = rows.slice(1).map(row => {
             const columns = row.split(",");
 
@@ -619,6 +628,9 @@ async function loadCardData() {
                 evaluationFlag: Number(columns[3]?.trim() || 0),
                 handTrap: columns[3]?.trim() === "1",
                 theme: columns[4]?.trim() || "",
+                starterFlag: /^[0-5]$/.test(columns[starterFlagIndex]?.trim() || "")
+                    ? Number(columns[starterFlagIndex].trim()) : null,
+                starterTags: parseStarterTags(columns[starterTagsIndex]),
                 modern: columns[5]?.trim() === "1",
                 releaseDate: /^\d{4}-\d{2}-\d{2}$/.test(columns[releaseDateIndex]?.trim() || "") ? columns[releaseDateIndex].trim() : ""
             };
@@ -1171,13 +1183,45 @@ function normalizeTheme(text) {
         .replace(/[〜～]/g, "~");
 }
 
-// カード単位の補正。フラグ0の0.9倍はCSVに反映済みなので、ここでは掛けない。
-function getAdjustedCardScore(card) {
+// EM（エンタメイト）とEm（エンタメイジ）は別テーマ。
+// 従来のTier名処理は変更せず、10段階表だけ大文字・小文字の区別を維持する。
+function normalizeThemeAbility(text) {
+    const value = (text || "").normalize("NFKC").replace(/\s+/g, "");
+    if (value === "EM" || value === "Em") return value;
+    return normalizeTheme(value);
+}
+
+// 総合1点＝85%、10点＝100%の線形補正。テーマ能力では加点しない。
+function getThemeAbilityFactor(score) {
+    return 0.85 + 0.15 * (Math.min(10, Math.max(1, score)) - 1) / 9;
+}
+
+function getCardThemeFactor(card) {
     const theme = normalizeTheme(card.theme);
+    // 従来除外していた罠モンスターの広域分類は引き続き補正対象外。
+    if (!theme || theme === normalizeTheme("罠モンスター")) return 1;
+    if (isStandardRegulation() && themeAbilityMode === "rating") {
+        // 未登録・削除した補助テーマには補正を掛けない。
+        return themeAbilityFactors.get(normalizeThemeAbility(card.theme)) ?? 1;
+    }
     const debuffFactors = { 1: 1, 2: 0.95, 3: 0.9, 4: 0.85 };
-    const factor = theme === normalizeTheme("罠モンスター")
-        ? 1 : (debuffFactors[themeDebuff.get(theme)] ?? 1);
-    return card.score * (card.modern ? 1 : 0.95) * factor;
+    const tiers = isStandardRegulation() ? standardLegacyThemeDebuff : themeDebuff;
+    return debuffFactors[tiers.get(theme)] ?? 1;
+}
+
+// カード単位の補正。フラグ0の0.9倍はCSVに反映済みなので、ここでは掛けない。
+function getCardScoreBeforeTheme(card) {
+    return card.score * (card.modern ? 1 : 0.95);
+}
+
+function getAdjustedCardScore(card) {
+    return getCardScoreBeforeTheme(card) * getCardThemeFactor(card);
+}
+
+function getAverageBeforeTheme(deck) {
+    const count = getDeckCount(deck);
+    return count ? deck.reduce((sum, card) =>
+        sum + getCardScoreBeforeTheme(card) * card.quantity, 0) / count : 0;
 }
 
 function getAverageScore(deck) {
@@ -1214,6 +1258,117 @@ function getRegulationVerification(main, extra) {
     };
 }
 
+// サーチ対象タグは「対象を取るカード名[:経由時の初動フラグ]」のセミコロン区切り。
+// 経由フラグ省略時は対象の初動フラグを引き継ぐ。
+function parseStarterTags(raw) {
+    return String(raw || "").split(";").map(value => value.trim()).filter(Boolean).map(value => {
+        const match = value.match(/^(.*):([123])$/);
+        return match ? { source: match[1].trim(), flag: Number(match[2]) }
+            : { source: value, flag: null };
+    });
+}
+
+// 先攻初手5枚で、指定の初動カードを少なくとも1枚引く推定確率。
+function chanceOfStarter(total, count, handSize = 5) {
+    if (total <= 0 || count <= 0) return 0;
+    count = Math.min(count, total);
+    let miss = 1;
+    for (let i = 0; i < Math.min(handSize, total); i++) {
+        if (total - count - i <= 0) return 1;
+        miss *= (total - count - i) / (total - i);
+    }
+    return 1 - miss;
+}
+
+// 召喚権を消費する初動は信頼度を85%として扱う暫定設定。
+// フラグ3は特定の組合せを検証できないため、一枚初動には含めない。
+const NORMAL_SUMMON_STARTER_RELIABILITY = 0.85;
+
+function estimateStarterRate(deck) {
+    const total = getDeckCount(deck);
+    const access = new Map();
+    for (const target of deck) {
+        for (const tag of target.starterTags || []) {
+            if (tag.source === target.name) continue;
+            if (!access.has(tag.source)) access.set(tag.source, []);
+            access.get(tag.source).push({target, override: tag.flag});
+        }
+    }
+    // 検索先がさらにサーチ札の場合も、実際の初動まで到達できる時だけ数える。
+    // 同一名の再訪問を防ぎ、サーチだけの循環を初動として扱わない。
+    function resolve(card, visiting = new Set()) {
+        const flag = card.starterFlag || 0;
+        if (flag === 1 || flag === 2 || flag === 3) return flag;
+        if ((flag !== 4 && flag !== 5) || visiting.has(card.name)) return 0;
+        const path = new Set(visiting);
+        path.add(card.name);
+        let best = 0;
+        for (const {target, override} of access.get(card.name) || []) {
+            if (path.has(target.name)) continue;
+            const targetFlag = resolve(target, path);
+            // 多段サーチの場合は、経由先自身も実際につながることが必要。
+            if ([4, 5].includes(target.starterFlag) && !targetFlag) continue;
+            const effective = override ?? targetFlag;
+            if (effective === 1) return 1;
+            if (effective === 2 || (effective === 3 && !best)) best = effective;
+        }
+        return best;
+    }
+    let free = 0;
+    let normal = 0;
+    let unreviewed = 0;
+    for (const card of deck) {
+        if (card.starterFlag == null) unreviewed += card.quantity;
+        const resolved = resolve(card);
+        if (resolved === 1) free += card.quantity;
+        if (resolved === 2) normal += card.quantity;
+    }
+    const freeRate = chanceOfStarter(total, free);
+    const anyRate = chanceOfStarter(total, free + normal);
+    const reliabilityRate = freeRate + NORMAL_SUMMON_STARTER_RELIABILITY * (anyRate - freeRate);
+    return {free, normal, unreviewed, anyRate, reliabilityRate};
+}
+
+// 手札誘発の採用率が50%を超える場合のみ、推定初動の不足に応じて
+// 最終評価点を最大80%減点。通常の構築は現行の加点・評価を維持する。
+function calculateHandTrapExcess(handTrapCount, mainCount, reliabilityRate) {
+    if (!mainCount) return 1;
+    const handTrapRatio = Math.min(1, Math.max(0, handTrapCount / mainCount));
+    const excess = Math.max(0, (handTrapRatio - 0.5) / 0.5);
+    const reliability = Math.max(0, Math.min(1, reliabilityRate));
+    return 1 - 0.8 * excess * (1 - reliability);
+}
+
+// 一枚初動率の不足による通常補正（暫定）。補正用初動率80%以上なら減点なし。
+// 条件付き初動や未判定カードがあるため、0%でも最大15%に限定する。
+const STARTER_RATE_THRESHOLD = 0.8;
+const MAX_STARTER_RATE_PENALTY = 0.15;
+
+function calculateStarterRateMultiplier(reliabilityRate) {
+    const progress = Math.max(0, Math.min(1, reliabilityRate / STARTER_RATE_THRESHOLD));
+    return 1 - MAX_STARTER_RATE_PENALTY * (1 - progress);
+}
+
+// 同名オーバーパワーカードは1枚目+6、2枚目+2、3枚目+1。
+// 別名カードは別枠で加点するが、総加点は最大18点とする。
+function calculateOverpowerBonus(cards) {
+    const counts = new Map();
+    for (const card of cards) {
+        if (card.evaluationFlag !== 3 || card.quantity <= 0) continue;
+        counts.set(card.name, (counts.get(card.name) || 0) + card.quantity);
+    }
+    let bonus = 0;
+    let count = 0;
+    for (const quantity of counts.values()) {
+        count += quantity;
+        bonus += 6 + (quantity >= 2 ? 2 : 0) + (quantity >= 3 ? 1 : 0);
+    }
+    return {bonus, count, kindCount: counts.size};
+}
+
+// スタンダードの極端な低評価EX構成はメイン平均を基準に判定する。
+const EXTRA_MAIN_ONLY_THRESHOLD = 0.65;
+
 // 検証時と同じ計算式。加点や減点を個別に返す。
 function evaluateDeckPower(main, extra) {
     const mainCount = getDeckCount(main);
@@ -1221,11 +1376,21 @@ function evaluateDeckPower(main, extra) {
     const mainAverage = getAverageScore(main);
     const extraAverage = getAverageScore(extra);
     const historical = HISTORICAL_POWER_CONFIG[regulationMode];
-    const mainWeight = extraCount === 0 ? 1 : historical?.mainWeight === null
+    // カード単位の補正後の平均を比較し、閾値を下回る場合は基本評価の比重のみ切り替える。
+    // EXに含まれる強力なカードへの個別加点は維持する。
+    const extraMainOnly = isStandardRegulation() && mainCount > 0 && extraCount > 0
+        && extraAverage + 1e-9 < mainAverage * EXTRA_MAIN_ONLY_THRESHOLD;
+    const mainOnly = extraCount === 0 || extraMainOnly;
+    const mainWeight = mainOnly ? 1 : historical?.mainWeight === null
         ? mainCount / (mainCount + extraCount) : (historical?.mainWeight ?? 0.35);
-    const extraWeight = extraCount === 0 ? 0 : historical ? 1 - mainWeight : 0.65;
+    const extraWeight = mainOnly ? 0 : historical ? 1 - mainWeight : 0.65;
     const mainPower = mainAverage * mainWeight;
     const extraPower = extraAverage * extraWeight;
+    const useThemeAbility = isStandardRegulation() && themeAbilityMode === "rating";
+    const mainPowerBeforeTheme = useThemeAbility ? getAverageBeforeTheme(main) * mainWeight : mainPower;
+    const extraPowerBeforeTheme = useThemeAbility ? getAverageBeforeTheme(extra) * extraWeight : extraPower;
+    const themeAbilityPenalty = useThemeAbility
+        ? Math.max(0, mainPowerBeforeTheme + extraPowerBeforeTheme - mainPower - extraPower) : 0;
     const handTrapCount = main.reduce((sum, card) =>
         sum + (card.evaluationFlag === 1 ? card.quantity : 0), 0);
     const genericCount = main.reduce((sum, card) =>
@@ -1241,9 +1406,11 @@ function evaluateDeckPower(main, extra) {
         const theme = normalizeTheme(card.theme);
         if (theme) themeCounts.set(theme, (themeCounts.get(theme) || 0) + card.quantity);
     });
-    const lockCount = allCards.reduce((sum, card) =>
-        sum + (card.evaluationFlag === 3 ? card.quantity : 0), 0);
-    const lockBonus = historical ? 0 : Math.min(18, 6 * lockCount);
+    const overpower = calculateOverpowerBonus(allCards);
+    const lockCount = overpower.count;
+    const lockKindCount = overpower.kindCount;
+    const lockBonus = historical ? 0 : isStandardRegulation()
+        ? Math.min(18, overpower.bonus) : Math.min(18, 6 * lockCount);
     const genericExNames = new Set(extra.filter(card => {
         if (card.evaluationFlag !== 4) return false;
         const theme = normalizeTheme(card.theme);
@@ -1255,10 +1422,25 @@ function evaluateDeckPower(main, extra) {
     const extraFillBonus = historical?.extraFill ? Math.min(15, extraCount) * 0.3 : 0;
     const rawPower = mainPower + extraPower + handTrapBonus + genericBonus
         + themeBonus + lockBonus + genericExBonus + extraFillBonus;
-    const power = historical ? rawPower * 100 / historical.base : rawPower;
-    return { mainCount, extraCount, mainAverage, extraAverage, mainPower, extraPower,
+    const starter = isStandardRegulation() ? estimateStarterRate(main) : null;
+    // 旧形式のDBが一時的に残っていても通常評価は可能。
+    // ただし誘発100%は初動登録の有無によらず判定可能な場合として減点する。
+    const canApplyExcess = starter && (hasStarterColumns || handTrapCount === mainCount);
+    const handTrapExcessMultiplier = canApplyExcess
+        ? calculateHandTrapExcess(handTrapCount, mainCount, starter.reliabilityRate) : 1;
+    const starterRateMultiplier = starter && hasStarterColumns
+        ? calculateStarterRateMultiplier(starter.reliabilityRate) : 1;
+    // 初動の不足を同じ原因で二重に減点しない。二つの最終倍率のうち低い方を適用。
+    // 先に従来の過剰採用デバフを計上し、通常初動率補正は不足分だけ追加する。
+    const finalReliabilityMultiplier = Math.min(handTrapExcessMultiplier, starterRateMultiplier);
+    const handTrapExcessPenalty = Math.max(0, rawPower) * (1 - handTrapExcessMultiplier);
+    const starterRatePenalty = Math.max(0, rawPower) * (handTrapExcessMultiplier - finalReliabilityMultiplier);
+    const power = historical ? rawPower * 100 / historical.base
+        : rawPower - handTrapExcessPenalty - starterRatePenalty;
+    return { mainCount, extraCount, mainAverage, extraAverage, mainPower, extraPower, extraMainOnly,
         handTrapCount, genericCount, handTrapBonus, genericBonus, themeBonus,
-        lockCount, lockBonus, genericExCount, genericExBonus, power, rawPower, mainWeight, extraWeight, extraFillBonus, historical, handTrapCountForDisplay: handTrapCount };
+        lockCount, lockKindCount, lockBonus, genericExCount, genericExBonus, power, rawPower, mainWeight, extraWeight, extraFillBonus, historical, handTrapCountForDisplay: handTrapCount, starter, handTrapExcessMultiplier, handTrapExcessPenalty, starterRateMultiplier, starterRatePenalty,
+        finalReliabilityMultiplier, useThemeAbility, mainPowerBeforeTheme, extraPowerBeforeTheme, themeAbilityPenalty };
 }
 
 // デッキパワーの計算
@@ -1305,9 +1487,11 @@ function calculateDeckPower() {
     }
 
     const {
-        mainPower, extraPower, genericCount, handTrapBonus,
-        genericBonus, themeBonus, lockCount, lockBonus, genericExCount,
-        genericExBonus, power, rawPower, mainWeight, extraWeight, extraFillBonus, historical, handTrapCountForDisplay
+        mainPower, extraPower, extraMainOnly, genericCount, handTrapBonus,
+        genericBonus, themeBonus, lockCount, lockKindCount, lockBonus, genericExCount,
+        genericExBonus, power, rawPower, mainWeight, extraWeight, extraFillBonus, historical, handTrapCountForDisplay,
+        starter, handTrapExcessMultiplier, handTrapExcessPenalty, starterRateMultiplier, starterRatePenalty,
+        finalReliabilityMultiplier, useThemeAbility, mainPowerBeforeTheme, extraPowerBeforeTheme, themeAbilityPenalty
     } = evaluateDeckPower(mainDeck, extraDeck);
 
     // ランク判定
@@ -1376,7 +1560,7 @@ function setDetail(id, label, value) {
 setDetail(
     "main-power-result",
     "メインデッキ評価点",
-    `${mainPower.toFixed(2)} pt` +
+    `${mainPowerBeforeTheme.toFixed(2)} pt` +
     (historical?.mainWeight === null ? "（合算平均への寄与）" : `（${Math.round(mainWeight * 100)}％）`)
 );
 
@@ -1384,9 +1568,19 @@ setDetail(
 setDetail(
     "extra-power-result",
     "EXデッキ評価点",
-    `${extraPower.toFixed(2)} pt` +
+    `${extraPowerBeforeTheme.toFixed(2)} pt` +
     (extraCount === 0 ? "（採用なし）" : historical?.mainWeight === null ? "（合算平均への寄与）" : `（${Math.round(extraWeight * 100)}％）`)
 );
+
+// 現行のテーマ能力補正は素点の加重平均に対する減点を独立表示。
+// main/extraの表示を補正前の値にしたため、内訳の合計は総合点と一致する。
+setDetail("theme-ability-power-result", "テーマ能力補正",
+    `-${themeAbilityPenalty.toFixed(2)} pt`);
+document.getElementById("theme-ability-power-result").style.color =
+    themeAbilityPenalty > 0 ? "red" : "";
+
+// EX構成への対策（適用時のみ表示）。切替基準の割合は表示しない。
+setDetail("extra-composition-result", "EX構成補正", "適用");
 
 // 手札誘発補正
 setDetail(
@@ -1411,14 +1605,32 @@ setDetail(
 
 // フラグ3・4補正
 setDetail("lock-power-result", historical ? "EX充実度補正" : "オーバーパワーカード補正",
-    historical ? `+${extraFillBonus.toFixed(2)} pt` : `+${lockBonus.toFixed(2)} pt（${lockCount}枚）`);
+    historical ? `+${extraFillBonus.toFixed(2)} pt` : `+${lockBonus.toFixed(2)} pt（${lockCount}枚${isStandardRegulation() ? "・" + lockKindCount + "種" : ""}）`);
 setDetail("generic-ex-power-result", historical ? "100点換算" : "汎用EX補正",
     historical ? `${rawPower.toFixed(2)} × 100 / ${historical.base}` : `+${genericExBonus.toFixed(2)} pt（${genericExCount}種）`);
+
+// 過剰採用のデバフは全加点後の点数に対して適用する。
+const excessDetail = document.getElementById("handtrap-excess-power-result");
+const showExcess = isStandardRegulation() && handTrapExcessMultiplier < 1;
+setDetail("handtrap-excess-power-result", "手札誘発過剰補正",
+    `-${handTrapExcessPenalty.toFixed(2)} pt（${(handTrapExcessMultiplier * 100).toFixed(1)}％）`);
+excessDetail.style.color = "red";
+excessDetail.title = `手札誘発：${handTrapCountForDisplay}枚（${(handTrapCountForDisplay / mainCount * 100).toFixed(1)}％）／補正用初動率：${((starter?.reliabilityRate || 0) * 100).toFixed(1)}％`;
+
+const starterRateDetail = document.getElementById("starter-rate-power-result");
+setDetail("starter-rate-power-result", "初動率補正",
+    `-${starterRatePenalty.toFixed(2)} pt（${(finalReliabilityMultiplier * 100).toFixed(1)}％）`);
+starterRateDetail.style.color = "red";
+starterRateDetail.title = `通常初動率倍率：${(starterRateMultiplier * 100).toFixed(1)}％。過剰採用補正と重なる減点は適用しません。`;
 
 // 使用しない補正は非表示。レギュレーション切替時には再表示する。
 for (const [id, visible] of [
     ["theme-power-result", !historical],
-    ["lock-power-result", !historical || historical.extraFill]
+    ["theme-ability-power-result", useThemeAbility],
+    ["extra-composition-result", extraMainOnly],
+    ["starter-rate-power-result", isStandardRegulation() && starterRatePenalty > 1e-8],
+    ["lock-power-result", !historical || historical.extraFill],
+    ["handtrap-excess-power-result", showExcess]
 ]) {
     const detail = document.getElementById(id);
     detail.hidden = !visible;
@@ -1446,6 +1658,22 @@ setDetail(
         historical?.bonus === 1
             ? `手札誘発：${handTrapCountForDisplay}枚（${(handTrapCountForDisplay / mainCount * 100).toFixed(1)}％）`
             : `手札誘発＋汎用：${genericCount}枚（${(genericCount / mainCount * 100).toFixed(1)}％）`;
+
+    const starterResult = document.getElementById("result-starter-rate");
+    starterResult.hidden = !starter;
+    if (starter) {
+        starterResult.textContent = hasStarterColumns
+            ? `推定初動率：${(starter.anyRate * 100).toFixed(1)}％（${starter.free + starter.normal}枚）` +
+                (starter.unreviewed ? `・未判定${starter.unreviewed}枚` : "")
+            : "推定初動率：初動DB未読込";
+        starterResult.title = hasStarterColumns
+            ? `召喚権不要：${starter.free}枚／召喚権消費：${starter.normal}枚／補正用初動率：${(starter.reliabilityRate * 100).toFixed(1)}％。特定の手札の組合せは未検証。`
+            : "初動フラグ・サーチ対象タグ付きのカードDBが必要です。";
+    }
+    const themeModeNotice = document.getElementById("theme-rating-mode-notice");
+    const showThemeNotice = isStandardRegulation() && !useThemeAbility;
+    themeModeNotice.hidden = !showThemeNotice;
+    themeModeNotice.textContent = showThemeNotice ? "テーマ能力：旧Tier形式（10段階CSVに更新してください）" : "";
 
     // アンリミテッドの従来の検証用情報。現行規制の超過も総合評価には含む。
     const verification = document.getElementById("unlimited-verification");
@@ -1522,29 +1750,118 @@ async function loadThemeTier() {
 
 
 
-// 全テーマTier表（カード単位のデバフ）
+// Excelから出力したCSVも読み込めるよう、引用符・カンマ・改行を処理する。
+function parseThemeCsvRows(text) {
+    text = String(text || "").replace(/^\uFEFF/, "");
+    const rows = [];
+    let row = [], value = "", quoted = false;
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quoted) {
+            if (c === '"') {
+                if (text[i + 1] === '"') { value += '"'; i++; }
+                else quoted = false;
+            } else value += c;
+        } else if (c === '"' && value.length === 0) quoted = true;
+        else if (c === ",") { row.push(value.trim()); value = ""; }
+        else if (c === "\r" || c === "\n") {
+            if (c === "\r" && text[i + 1] === "\n") i++;
+            row.push(value.trim()); rows.push(row); row = []; value = "";
+        } else value += c;
+    }
+    if (value.length || row.length) { row.push(value.trim()); rows.push(row); }
+    return rows;
+}
+
+function parseThemeDebuffCsv(text) {
+    const rows = parseThemeCsvRows(text);
+    const normalizeHeader = value => normalizeTheme(value || "").replace(/[()（）]/g, "");
+    const aliases = {
+        name: ["テーマ名","所属テーマ","テーマ","theme","name"],
+        tier: ["旧tier","tier","旧ティア","ティア"],
+        score: ["総合点","総合点/10","総合点10段階","総合点10点満点","総合評価","総合評価点","総合","総合点数","10段階評価","テーマ総合点","score","rating"],
+        factor: ["補正倍率","補正倍率参考","補正係数","倍率","factor","multiplier"],
+        development: ["展開力"],
+        resilience: ["貫通力","妨害貫通力"],
+        stamina: ["継戦能力","継戦力"],
+        second: ["後攻性能","後攻力"],
+        category: ["評価区分","区分"]
+    };
+    const findIndex = (row, key) => row.findIndex(v => aliases[key].includes(normalizeHeader(v)));
+    const headerRow = rows.findIndex(row => findIndex(row, "name") >= 0 &&
+        ["tier","score","factor","development"].some(key => findIndex(row,key) >= 0));
+    if (headerRow < 0) throw new Error("テーマ名・総合点のヘッダーが見つかりません");
+    const header = rows[headerRow];
+    const indices = Object.fromEntries(Object.keys(aliases).map(key => [key, findIndex(header, key)]));
+    const componentKeys = ["development","resilience","stamina","second"];
+    const hasComponents = componentKeys.every(k => indices[k] >= 0);
+    const mode = indices.score >= 0 || indices.factor >= 0 || hasComponents ? "rating" : "legacy";
+    const tiers = new Map(), ratings = new Map();
+    const number = (raw, min, max) => {
+        if (raw == null || raw.trim() === "") return null;
+        const v = Number(raw.normalize("NFKC"));
+        return Number.isFinite(v) && v >= min && v <= max ? v : null;
+    };
+    for (const row of rows.slice(headerRow + 1)) {
+        const key = normalizeTheme(row[indices.name]);
+        if (!key) continue;
+        const tier = number(row[indices.tier], 1, 4);
+        if (tier !== null && Number.isInteger(tier)) tiers.set(key, tier);
+        if (mode !== "rating") continue;
+        // 補助群・汎用群・広域群などは、ユーザーが削除する予定の参考評価。
+        // 評価区分列が存在する場合も、削除・編集した行をそのまま尊重する。
+        const scoreFromTotal = number(row[indices.score], 1, 10);
+        const values = componentKeys.map(k => number(row[indices[k]], 1, 10));
+        const componentScore = hasComponents && values.every(v => v !== null)
+            ? values[0]*0.35 + values[1]*0.30 + values[2]*0.20 + values[3]*0.15 : null;
+        const score = scoreFromTotal ?? componentScore;
+        // 総合点を優先。倍率だけの表にも対応。85%のような百分率表記も許容する。
+        const factorRaw = (row[indices.factor] || "").normalize("NFKC").trim();
+        let factor = factorRaw.endsWith("%")
+            ? number(factorRaw.slice(0,-1),85,100)
+            : number(factorRaw,0.85,1);
+        if (factor !== null && factorRaw.endsWith("%")) factor /= 100;
+        const abilityKey = normalizeThemeAbility(row[indices.name]);
+        if (score !== null) ratings.set(abilityKey, getThemeAbilityFactor(score));
+        else if (factor !== null) ratings.set(abilityKey, factor);
+    }
+    if (mode === "rating" ? !ratings.size : !tiers.size)
+        throw new Error("有効なテーマ評価データがありません");
+    return {mode, tiers, ratings};
+}
+
+// スタンダードのテーマ能力表。旧環境は従来のTierを別ファイルから維持。
 async function loadThemeDebuff() {
     try {
-        const response = await fetch("./data/theme_debuff.csv");
-        if (!response.ok) throw new Error("全テーマTier取得失敗");
-        const rows = (await response.text()).replace(/^\uFEFF/, "")
-            .trim().split(/\r?\n/).filter(row => row.trim());
-        themeDebuff.clear();
-        rows.forEach(row => {
-            const [theme, rawTier] = row.split(",");
-            const tier = Number(rawTier);
-            if (theme?.trim() && Number.isInteger(tier) && tier >= 1 && tier <= 4)
-                themeDebuff.set(normalizeTheme(theme), tier);
-        });
-        if (!themeDebuff.size) throw new Error("全テーマTierデータが空です");
+        const response = await fetch("./data/theme_debuff.csv", {cache: "no-cache"});
+        if (!response.ok) throw new Error("テーマ評価取得失敗");
+        const parsed = parseThemeDebuffCsv(await response.text());
+        themeAbilityMode = parsed.mode;
+        themeAbilityFactors = parsed.ratings;
+        standardLegacyThemeDebuff = parsed.tiers;
+        // 既存の旧レギュレーションの評価を保つため、別の固定Tier表を利用。
+        // 旧版から移行中の場合は新表内の旧Tier列または従来表で代用する。
+        themeDebuff = parsed.tiers;
+        try {
+            const legacyResponse = await fetch("./data/theme_debuff_legacy.csv", {cache: "no-cache"});
+            if (legacyResponse.ok) {
+                const legacy = parseThemeDebuffCsv(await legacyResponse.text());
+                if (legacy.tiers.size) themeDebuff = legacy.tiers;
+            }
+        } catch (error) {
+            console.warn("旧レギュレーション用Tier表が未読込。旧Tier列で代用します", error);
+        }
         themeDebuffLoaded = true;
-        console.log(`全テーマTier読み込み成功：${themeDebuff.size}件`);
+        console.log(themeAbilityMode === "rating"
+            ? `10段階テーマ評価読み込み成功：${themeAbilityFactors.size}件`
+            : `旧Tier表読み込み成功：${standardLegacyThemeDebuff.size}件（10段階表未反映）`);
     } catch (error) {
         themeDebuffLoaded = false;
         console.error(error);
-        alert("全テーマTierの読み込みに失敗しました");
+        alert("テーマ評価の読み込みに失敗しました。theme_debuff.csvのテーマ名・総合点等を確認してください。");
     }
 }
+
 
 // 環境Tierによる加点（全テーマTierのデバフとは別）
 function calculateThemeBonus(deck = mainDeck) {
@@ -1564,10 +1881,16 @@ function calculateThemeBonus(deck = mainDeck) {
     themeCounts.forEach((quantity, theme) => {
         const tier = themeTier.get(theme);
         if (!tierPoints[tier]) return;
-        bonuses.push({
-            tier,
-            bonus: tierPoints[tier] * Math.min(1, quantity / nonHandTrapCount / 0.3)
-        });
+        const ratio = quantity / nonHandTrapCount;
+        // 現行スタンダードでは少数の出張ギミックによる環境Tierの重複加点を抑える。
+        // 10%以下は0、30%以上は従来どおり最大。間は線形補間する。
+        const rate = isStandardRegulation()
+            ? (ratio <= 0.10 ? 0 : ratio >= 0.30 ? 1 : (ratio - 0.10) / 0.20)
+            : Math.min(1, ratio / 0.30);
+        const bonus = tierPoints[tier] * rate;
+        // 0点の上位Tierが主軸扱いされて、他の有効なテーマを3分の1にしない。
+        if (bonus <= 0) return;
+        bonuses.push({ tier, bonus });
     });
     // 強いTierを優先。同Tierなら実際の加点が大きいテーマを優先。
     bonuses.sort((a, b) => a.tier - b.tier || b.bonus - a.bonus);
@@ -3131,7 +3454,9 @@ async function downloadResultImage() {
             1
         );
 
-        const recipeTop = 610 + (deckName ? 60 : 0);
+        const addedDetailRows = ["handtrap-excess-power-result", "theme-ability-power-result", "starter-rate-power-result", "extra-composition-result"]
+            .filter(id => !document.getElementById(id).hidden).length;
+        const recipeTop = 610 + (deckName ? 60 : 0) + addedDetailRows * 32;
 
         const height =
             recipeTop + 65 +
@@ -3293,11 +3618,15 @@ async function downloadResultImage() {
         const detailIds = [
             "main-power-result",
             "extra-power-result",
+            "theme-ability-power-result",
+            "extra-composition-result",
             "handtrap-power-result",
             "generic-power-result",
             "theme-power-result",
             "lock-power-result",
-            "generic-ex-power-result"
+            "generic-ex-power-result",
+            "handtrap-excess-power-result",
+            "starter-rate-power-result"
         ];
 
         detailIds.filter(id => !document.getElementById(id).hidden).forEach((id, index) => {
@@ -3319,7 +3648,8 @@ async function downloadResultImage() {
             24, "#B5D4FF", true
         );
 
-        const countIds = ["result-main-count", "result-extra-count", "result-generic-count"];
+        const countIds = ["result-main-count", "result-extra-count", "result-generic-count", "result-starter-rate"]
+            .filter(id => !document.getElementById(id).hidden);
 
         countIds.forEach((id, index) => {
 

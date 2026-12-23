@@ -8,7 +8,8 @@
     <link rel="stylesheet" href="./style.css?v=41">
     <style>
         /* 追加した評価内訳だけ、既存の左右整列に合わせる */
-        #generic-power-result, #lock-power-result, #generic-ex-power-result {
+        #generic-power-result, #lock-power-result, #generic-ex-power-result, #handtrap-excess-power-result,
+        #theme-ability-power-result, #starter-rate-power-result, #extra-composition-result {
             display: flex;
             justify-content: space-between;
             align-items: baseline;
@@ -25,7 +26,7 @@
         </div>
 
         <!-- 更新時に日付を変更してください -->
-        <p class="last-updated">最終更新日：<time datetime="2026-12-22">2026年12月22日</time></p>
+        <p class="last-updated">最終更新日：<time datetime="2026-12-23">2026年12月23日</time></p>
         <p class="header-subtitle">遊戯王マスターデュエル デッキ評価ツール</p>
         <p id="data-status">カードデータ読み込み中...</p>
     </header>
@@ -245,6 +246,8 @@
                     <p id="result-main-count"></p>
                     <p id="result-extra-count"></p>
                     <p id="result-generic-count"></p>
+                    <p id="result-starter-rate" hidden></p>
+                    <p id="theme-rating-mode-notice" hidden></p>
                     <div id="unlimited-verification" hidden>
                         <p id="regulation-violation-result"></p>
                         <p id="compliant-main-average" title="現行レギュレーションの上限を超える枚数を除き、既存のカード単位の補正を適用した平均点"></p>
@@ -258,11 +261,15 @@
 
                     <p id="main-power-result"></p>
                     <p id="extra-power-result"></p>
+                    <p id="theme-ability-power-result" hidden></p>
+                    <p id="extra-composition-result" hidden></p>
                     <p id="handtrap-power-result"></p>
                     <p id="generic-power-result"></p>
                     <p id="theme-power-result"></p>
                     <p id="lock-power-result"></p>
                     <p id="generic-ex-power-result"></p>
+                    <p id="handtrap-excess-power-result" hidden></p>
+                    <p id="starter-rate-power-result" hidden></p>
 
                     <hr>
 
@@ -282,18 +289,26 @@
 
                     <h3>基礎評価点</h3>
                     <p>メインデッキとEXデッキそれぞれについて、採用枚数を反映したカードの平均評価点を算出し、メインデッキの平均点とEXデッキの平均点を35：65の割合で合算します。</p>
-                    <p>EXデッキを採用していない場合は、メインデッキの平均点を100％として計算します。また、登場時期や所属テーマのパワー水準に応じて、カード単体の評価点に減点補正をかけています。</p>
+                    <p>EXデッキを採用していない場合は、メインデッキの平均点を100％として計算します。また、登場時期や所属テーマのパワー水準に応じて、カード単体の評価点に減点補正をかけています。スタンダードではテーマの10段階能力評価を使用します。</p>
 
                     <h3>評価点の補正</h3>
                     <dl>
+                        <dt>テーマ能力補正（スタンダード）</dt>
+                        <dd>展開力・貫通力・継戦能力・後攻性能の総合評価（10点満点）に応じ、所属テーマのカード評価点を85～100％の範囲で補正します。未登録テーマは減点せず、旧環境のTier補正は維持します。</dd>
+                        <dt>EX構成補正（スタンダード）</dt>
+                        <dd>極端に低い評価のEXカードを採用して総合評価点を不当に下げる構築に対する対策を行います。実際の召喚可否を判定するものではありません。</dd>
                         <dt>手札誘発なし補正</dt>
                         <dd>汎用手札誘発カードをメインデッキに1枚も採用していない場合、5点減点します。</dd>
                         <dt>手札誘発・汎用補正</dt>
                         <dd>手札誘発や妨害・盤面突破などに優れた汎用カードのメインデッキでの採用割合に応じて、最大15点加点します。</dd>
+                        <dt>手札誘発過剰補正（スタンダード）</dt>
+                        <dd>手札誘発がメインデッキの50％を超える場合、採用率と推定初動率に応じて全補正後の評価点を最大80％減点します。推定初動率は登録済みの一枚初動と有効なサーチ・リクルート札を基に先攻初手5枚で算出します。召喚権を使用する初動は補正用の信頼度を低く扱い、条件付き初動と未判定カードは一枚初動に数えません。</dd>
+                        <dt>初動率補正（スタンダード）</dt>
+                        <dd>補正用初動率が80％未満の場合、最大15％減点します。召喚権を使う初動は85％の信頼度として計算し、特定の組合せを必要とする初動は一枚初動に数えません。手札誘発過剰補正と重なる場合は大きい方の減点のみ適用します。</dd>
                         <dt>テーマTier補正</dt>
-                        <dd>環境におけるテーマの強さと、手札誘発を除いたメインデッキでの採用割合に応じて加点します。複数の環境テーマを採用している場合は、最も上位のTierのテーマの加点を基準とし、その他のテーマの加点を3分の1に抑えます。最大20点加点します。</dd>
+                        <dd>環境におけるテーマの強さと、手札誘発を除いたメインデッキでの採用割合に応じて加点します。スタンダードでは採用割合10％以下を0点、30％以上を最大加点とし、10～30％の間は割合に応じて加点します。加点対象の環境テーマが複数ある場合は、最も上位のTierのテーマの加点を基準とし、その他のテーマを3分の1に抑えます。最大20点加点します。アンリミテッドの採用割合補正は従来どおりです。</dd>
                         <dt>オーバーパワーカード補正</dt>
-                        <dd>強力な制圧効果、耐性・高打点、相手の行動を大幅に制限する効果など、カジュアル対戦においてはゲーム展開を一方的にしやすいカードに対し、採用1枚につき6点、最大18点加点します。</dd>
+                        <dd>強力な制圧効果、耐性・高打点、相手の行動を大幅に制限する効果など、カジュアル対戦においてはゲーム展開を一方的にしやすいカードに対し、スタンダードでは同名カードの1枚目を6点、2枚目を2点、3枚目を1点加点します。別名カードは個別に加点しますが、加点の総額は最大18点です。アンリミテッドでは従来どおり採用1枚につき6点、最大18点加点します。</dd>
                         <dt>汎用EX補正</dt>
                         <dd>幅広いデッキで強力な性能を発揮する汎用EXモンスターに対し、採用1種類につき4点、最大12点加点します。デッキ全体でそのカードと同じ所属テーマのカードを7枚以上採用している場合は、そのカードへの加点を免除します。</dd>
                     </dl>
@@ -391,7 +406,7 @@
         window.pdfjsLib = pdfjsLib;
     </script>
 
-    <script src="./script.js?v=20261222-ocr-general-review"></script>
+    <script src="./script.js?v=20261223-ex-weight-switch"></script>
 
 </body>
 </html>
